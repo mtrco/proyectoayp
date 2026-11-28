@@ -83,8 +83,8 @@ justo despues del padre. El generador se consume igual que en A.
   cache, asi que se usa un evaluador aparte que no lo revisa; elige el operador con
   `ifelse` (se calculan + - * / y se toma uno) y lee las hojas sin saltos. Se le pasa el
   indice del nodo, no su registro (pasar el registro obliga a copiarlo en cada llamada).
-- **S automatico**: 16, o 32 en profundidad >= 11 (lo mas rapido medido: llenar el cache
-  de la poblacion inicial cuesta), y mas grande si la estimacion del cache pasa de 4 veces
+- **S automatico**: 2^(profundidad + 1) con operaciones vectoriales (ver abajo); fila por fila (`--no-vector`),
+  16, o 32 en profundidad >= 11. Crece si la estimacion del cache pasa de 4 veces
   `--cache-mb`. La estimacion es muy conservadora y la memoria real la acota la
   compactacion del grafo. `--cache-min-size=K` lo fija a mano; `--cache-mb=0` desactiva
   el cache.
@@ -98,9 +98,37 @@ justo despues del padre. El generador se consume igual que en A.
   | 64 | 9.16 s | 14.16 s | 39.1 s |
   | automatico anterior (16, 32, 256) | 6.18 s | 12.25 s | 53.6 s |
 
-  El automatico actual elige 16, 16 y 64. En profundidad 12 el pico de RAM con S = 64 fue
-  de unos 4 GB. Con `--cache-mb=4096` tardaba lo mismo pero el pico subia a 8.7 GB, porque
-  la compactacion esperaba a que el cache llegara a 8 GB.
+  Fila por fila, el automatico elige 16, 16 y 64. En profundidad 12 el pico de RAM con
+  S = 64 fue de unos 4 GB. Con `--cache-mb=4096` tardaba lo mismo pero el pico subia a
+  8.7 GB, porque la compactacion esperaba a que el cache llegara a 8 GB.
+- **Con operaciones vectoriales, S = 2^(profundidad + 1)**: 256, 1024 y 8192 en
+  profundidades 7, 9 y 12. Un arbol de profundidad D tiene a lo mas 2^(D + 1) - 1 nodos,
+  asi que ningun subarbol llega a S: solo guardan cache los que se reusan (seccion 10), y
+  solo el mas externo. Recalcular por vectores es tan barato que guardar cache de entrada
+  ya no conviene: escribirlo y compactar el grafo cuesta mas. En profundidad 12 fue mas
+  rapido en Julia que S = 256. Primer barrido en el modelo en C++ (dataset3a, 100
+  generaciones, semilla 5, mismo historial del MSE):
+
+  | S | Prof. 7 | Prof. 9 | Prof. 12 |
+  |---|---|---|---|
+  | automatico fila por fila (16, 16, 64) | 5.5 s, 2.3 GB | 8.4 s, 2.6 GB | 15.5 s, 4.6 GB |
+  | 64 | 4.9 s | 7.1 s | 15.5 s |
+  | 128 | 4.6 s | 7.3 s | 13.6 s |
+  | 256 | 4.2 s, 1.6 GB | 6.4 s, 2.3 GB | 12.7 s, 2.8 GB |
+  | 512 | | 6.7 s | 13.2 s |
+
+  Comparacion con S = 2^(profundidad + 1), en otra sesion del modelo (comparar solo dentro
+  de esta tabla: la maquina varia ~10% de una sesion a otra):
+
+  | S | Prof. 9 | Prof. 12 |
+  |---|---|---|
+  | 256 | 7.15 s, 2.3 GB | 13.1-14.4 s, 2.8 GB, 5 compactaciones |
+  | **2^(prof. + 1)** | **7.23 s, 2.3 GB** | **14.8-14.9 s, 2.7 GB, 1 compactacion** |
+
+  En el modelo empatan; en Julia gano en profundidad 12. La diferencia es de memoria: en
+  profundidad 12 se guardan 5.9 millones de bloques de cache de 64 filas en vez de 24.7
+  millones (unos 3 GB escritos contra 12.6 GB) y el grafo se compacta 1 vez en vez de 5, a
+  cambio de ~22% mas operaciones. En profundidad 7 no cambia nada (2^8 = 256).
 - **El resultado no cambia**: mismas operaciones, en el mismo orden y sumando fila por
   fila como A y B. El MSE es identico bit a bit con y sin cache.
 - El indice de variable se valida una vez por arbol (el mayor esta guardado en la raiz).

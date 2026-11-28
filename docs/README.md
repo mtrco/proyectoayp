@@ -479,8 +479,37 @@ Windows (semilla 1, 10 generaciones, mismo MSE en todas):
 | 64 | 9.16 s | 14.16 s | **39.1 s** |
 | regla anterior (16, 32, 256) | 6.18 s | 12.25 s | 53.6 s |
 
-La regla actual elige 16, 16 y 64: en profundidad 12 baja de 53.6 s a 37.4 s, con un pico
-de unos 4 GB de RAM. Subir `--cache-mb` a 4096 no era más rápido y subía el pico a 8.7 GB.
+Fila por fila, la regla elige 16, 16 y 64: en profundidad 12 baja de 53.6 s a 37.4 s, con
+un pico de unos 4 GB de RAM. Subir `--cache-mb` a 4096 no era más rápido y subía el pico a
+8.7 GB.
+
+**Con operaciones vectoriales (C14), S = 2^(profundidad + 1)**: 256, 1024 y 8192 en
+profundidades 7, 9 y 12. Un árbol de profundidad D tiene a lo más 2^(D + 1) − 1 nodos, así
+que ningún subárbol llega a S: solo guardan caché los que se reusan (C13), y solo el más
+externo. Recalcular por vectores es tan barato que guardar caché de entrada ya no conviene.
+Primer barrido en el modelo en C++ (dataset3a, 100 generaciones, semilla 5, mismo historial
+del MSE):
+
+| S | Prof. 7 | Prof. 9 | Prof. 12 |
+|---|---|---|---|
+| regla fila por fila (16, 16, 64) | 5.5 s, 2.3 GB | 8.4 s, 2.6 GB | 15.5 s, 4.6 GB |
+| 128 | 4.6 s | 7.3 s | 13.6 s |
+| 256 | 4.2 s, 1.6 GB | 6.4 s, 2.3 GB | 12.7 s, 2.8 GB |
+| 512 | | 6.7 s | 13.2 s |
+
+Comparación con S = 2^(profundidad + 1), en otra sesión del modelo (comparar solo dentro de
+esta tabla: la máquina varía ~10% de una sesión a otra):
+
+| S | Prof. 9 | Prof. 12 |
+|---|---|---|
+| 256 | 7.15 s, 2.3 GB | 13.1–14.4 s, 2.8 GB, 5 compactaciones |
+| **2^(prof. + 1)** | **7.23 s, 2.3 GB** | **14.8–14.9 s, 2.7 GB, 1 compactación** |
+
+En el modelo empatan; en Julia, en profundidad 12, fue más rápido. La diferencia es de
+memoria: se guardan 4 veces menos bloques de caché (5.9 contra 24.7 millones de 64 filas:
+unos 3 GB escritos contra 12.6 GB) y el grafo se compacta 1 vez en vez de 5, a cambio de
+~22% más operaciones. En profundidad 7 no cambia nada (2^8 = 256). La profundidad 15 no se
+usa en el GP completo.
 
 ### C9. Plegado de constantes en C (`_op_record`; `--no-fold` lo apaga) — nuevo
 
@@ -593,6 +622,9 @@ liberar hijos (cada 16 cruces) quedan fuera del cronómetro; un solo hilo.
 | Evaluador híbrido en B (con saltos si el árbol es chico) | Sin ganancia consistente medida |
 | Diferir la recolección de basura fuera del cronómetro del GP | Sería esconder trabajo, no ahorrarlo |
 | Evaluación incremental con propagación fallida (Langdon) | C ya recalcula solo el camino nuevo; lo que cuesta son los subárboles chicos cerca del corte, que esto no evita |
+| Tablas por valor de una variable (dataset3a es una rejilla de 31 × 31: x1 y x2 solo toman 31 valores, así que un subárbol que usa una sola variable tiene 31 resultados distintos) | Medido en el modelo con operaciones vectoriales: 10% menos en prof. 7, nada en 9 y 12; no compensa explicarlo |
+| Leer el operando derecho directo de su columna o del caché, sin pasarlo por la pila | Dentro del ruido de medición |
+| Vectores de más o menos de 64 filas en C | 32 a 128 dan casi lo mismo; 256 o más es más lento |
 | Hilos, GPU | Paralelismo: prohibido. (Las operaciones vectoriales de un solo hilo sí se aceptaron: C14 y B) |
 | Optimizar constantes por búsqueda local; agregar seno | Mejoraría mucho el MSE, pero cambia el algoritmo y los operadores del manual |
 

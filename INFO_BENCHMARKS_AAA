@@ -106,8 +106,8 @@ Solo C (caché de resultados del GP; mismo resultado):
   Sin caché                             -ExtraGP "--cache-mb=0"
   Menos RAM (por defecto 1024)          -ExtraGP "--cache-mb=512"
   Fijar el tamaño mínimo con caché      -ExtraGP "--cache-min-size=64"
-                                        (por defecto automático: 16, 16 y 64 en
-                                        profundidades 7, 9 y 12 con dataset3a)
+                                        (por defecto automático: 256, 1024 y 8192
+                                        en prof. 7, 9 y 12; 16, 16 y 64 con --no-vector)
   Sin lista postfija (recursión)        -ExtraGP "--no-tape"
   Sin caché al reusarse                 -ExtraGP "--reuse-min-size=0"
     (subárboles chicos)                 (por defecto 4)

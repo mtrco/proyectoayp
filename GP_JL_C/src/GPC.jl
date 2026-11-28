@@ -884,22 +884,22 @@ function fitness(t::Tree, data::Dataset, cache_min_size::Integer=DEFAULT_CACHE_M
 end
 
 """
-Tamano minimo de subarbol que guarda cache. Llenar el cache de la poblacion inicial
-cuesta (todos sus nodos son nuevos), y un S chico solo ahorra en las generaciones. El
-punto mas rapido medido esta en S = 16 (profundidades chicas) o 32 (profundidad >= 11),
-y S crece si la estimacion del cache pasa de 4 veces `cache_mb` megabytes. La estimacion
-(poblacion + descendientes, arboles grow_full de profundidad max_depth) es muy
-conservadora, y la memoria real la acota la compactacion del grafo (cuando el cache pasa
-de 2 * cache_mb). Medido con dataset3a (961 filas, 5000 individuos, profundidad 12): con
-el limite de 1 vez el presupuesto elegia S = 256 (53.6 s); con 4 veces elige S = 64
-(39.1 s, pico de unos 4 GB de RAM), mismo resultado.
+Tamano minimo de subarbol que guarda cache desde que se crea. Fila por fila, lo mas rapido
+medido fue S = 16 (32 en profundidad >= 11). Con operaciones vectoriales (`vector`)
+recalcular es tan barato que S = 2^(max_depth + 1): ningun arbol llega a ese tamano (tiene a
+lo mas 2^(max_depth + 1) - 1 nodos), asi que solo guardan cache los subarboles que se reusan
+(`reuse_min_size`). Da 256, 1024 y 8192 en profundidades 7, 9 y 12; en 12 fue mas rapido en
+Julia que S = 256 (4 veces menos cache escrito, menos compactaciones), mismo resultado.
+S crece si la estimacion del cache pasa de 4 veces `cache_mb` megabytes (estimacion muy
+conservadora: poblacion + descendientes, arboles grow_full); la memoria real la acota la
+compactacion del grafo (cache > 2 * cache_mb).
 """
 function auto_cache_min_size(population::Integer, max_depth::Integer, rows::Integer,
-                             cache_mb::Integer)
+                             cache_mb::Integer; vector::Bool=false)
     cache_mb <= 0 && return NO_CACHE
     budget = cache_mb * 2.0^20
     expected_nodes = sum(1.8^k for k in 0:max_depth)
-    S = max_depth >= 11 ? 32 : 16
+    S = vector ? 2^(max_depth + 1) : max_depth >= 11 ? 32 : 16
     while S < 2^20 && 2.0 * population * expected_nodes / S * rows * 8.0 > 4.0 * budget
         S *= 2
     end
@@ -1207,7 +1207,7 @@ function full_gp(data::Dataset, options::GPOptions)
     rng = Xoshiro(options.seed)
     nvars, max_depth = nvariables(data), options.max_depth
     S = options.cache_min_size > 0 ? options.cache_min_size :
-        auto_cache_min_size(N, max_depth, nrows(data), options.cache_mb)
+        auto_cache_min_size(N, max_depth, nrows(data), options.cache_mb; vector=options.tape && options.vector)
     half = N ÷ 2
     # Grafo propio de la corrida; se reserva memoria para que no se copie al crecer.
     g = _track!(Graph(fold=options.fold_constants))
@@ -1813,10 +1813,13 @@ function run_tests(; verbose::Bool=false)
     end
     check(auto_cache_min_size(5000, 12, 49, 1024) >= 16 &&
           auto_cache_min_size(5000, 12, 49, 0) == NO_CACHE, "tamano automatico del cache")
-    # Con el dataset oficial (961 filas) lo mas rapido medido fue S = 16, 16 y 64.
+    # Con el dataset oficial (961 filas) lo mas rapido medido fue S = 16, 16 y 64 fila por
+    # fila, y S = 2^(profundidad + 1) con operaciones vectoriales (solo cache al reusarse).
     check(auto_cache_min_size(5000, 7, 961, 1024) == 16 &&
           auto_cache_min_size(5000, 9, 961, 1024) == 16 &&
-          auto_cache_min_size(5000, 12, 961, 1024) == 64, "tamano automatico con 961 filas")
+          auto_cache_min_size(5000, 12, 961, 1024) == 64 &&
+          auto_cache_min_size(5000, 9, 961, 1024; vector=true) == 1024 &&
+          auto_cache_min_size(5000, 12, 961, 1024; vector=true) == 8192, "tamano automatico con 961 filas")
 
     t = benchmark_crossover(40, 4, 2; seed=1)
     check(t.crossovers == 20 && t.resident_trees == 40 && t.seconds > 0, "benchmark de crossover")
