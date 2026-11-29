@@ -1,7 +1,7 @@
-#pragma once // Evita que este archivo de cabecera se incluya mas de una vez en la misma compilacion
+#pragma once
 
 #include <cstddef>    // Para usar tipos de tamano e indices como std::size_t y std::ptrdiff_t
-#include <cstdint>    // Para usar enteros de ancho fijo como std::uint64_t (semillas y hashes)
+#include <cstdint>    // Para usar enteros de ancho fijo como std::uint8_t y std::uint64_t
 #include <functional> // Para usar std::function (funciones callback como on_generation)
 #include <limits>     // Para obtener valores extremos como std::numeric_limits<double>::infinity()
 #include <memory>     // Para usar punteros inteligentes std::unique_ptr y gestionar memoria sin fugas
@@ -12,232 +12,256 @@
 
 namespace gp {
 
-// Constante pequena para evitar divisiones entre cero o entre valores cercanos a cero
+// Constantee pequena para evitar divisiones entre cero o entre valores cercanos a cero
 constexpr double kEpsilon = 1e-12;
 
 // Tamano de bloque (chunk) de filas evaluadas en cada recorrido del arbol para aprovechar cache L1
 constexpr std::size_t kChunkSize = 64;
 
+// Identificador rapido del tipo concreto de nodo.
+enum class TipoNodo : std::uint8_t {
+    Constante,
+    Variable,
+    RaizC,
+    Suma,
+    Resta,
+    Multiplica,
+    Divide
+};
+
 // ============================================================================
 // JERARQUIA DE CLASES DE NODOS (ARBOL SINTACTICO)
 // ============================================================================
 
-// Clase base abstracta: representa cualquier componente de una formula matematica en forma de arbol.
-// Cada subclase concreta define como evaluarse, convertirse a texto, copiarse y recorrerse.
-class Node {
+// Clase base abstracta
+// Cada subclase concreta define su etiqueta de tipo, evaluacion, representacion en texto y clonacion.
+class Nodo {
 public:
-    virtual ~Node() = default;
+    virtual ~Nodo() = default; //Destructor
+
+    // Devuelve la etiqueta exacta del tipo concreto de este nodo
+    virtual TipoNodo tipo() const noexcept = 0;
 
     // Evalua el subarbol usando un vector con los valores de entrada (x1, x2, ...)
     double eval(const std::vector<double>& variables) const {
-        return eval_row(variables.data(), variables.size());
+        return eval_fila(variables.data(), variables.size());
     }
 
     // Evalua el subarbol para una sola fila recibiendo puntero directo a sus variables
-    virtual double eval_row(const double* variables, std::size_t variable_count) const = 0;
+    virtual double eval_fila(const double* variables, std::size_t variable_count) const = 0;
 
-    // Evalua un bloque (chunk) de `row_count` filas (row_count <= kChunkSize) y escribe
-    // las predicciones en el arreglo `output_buffer` en un solo recorrido del arbol
-    virtual void eval_chunk(const double* const* rows, std::size_t variable_count,
-                            std::size_t row_count, double* output_buffer) const = 0;
+    // Evalua un bloque (chunk) de filas (num_fila <= kChunkSize) y escribe
+    // las predicciones en el arreglo `buffer_salida` en un solo recorrido del arbol
+    virtual void eval_chunk(const double* const* filas, std::size_t variable_count, std::size_t num_fila, double* buffer_salida) const = 0;
 
     // Convierte el subarbol en una expresion matematica legible en texto
-    virtual std::string expression(int precision = 8) const = 0;
+    virtual std::string expresion(int precision = 8) const = 0;
 
     // Crea una copia profunda e independiente en memoria de este nodo y de toda su rama inferior
-    virtual std::unique_ptr<Node> clone() const = 0;
+    virtual std::unique_ptr<Nodo> clone() const = 0;
 
     // Cuenta cuantos nodos existen en este subarbol (incluyendose a si mismo)
-    virtual std::size_t node_count() const = 0;
+    virtual std::size_t num_Nodo() const = 0;
 
     // Calcula la profundidad maxima desde este nodo hacia una hoja (una hoja tiene profundidad 0)
-    virtual int depth() const = 0;
+    virtual int profundidad() const = 0;
 
-    // Agrega a `slots` las direcciones de memoria de los punteros a hijos directos.
+    // Agrega a `espacios` las direcciones de memoria de los punteros a hijos directos.
     // Las hojas no tienen hijos, por lo que no agregan ninguna ranura.
-    virtual void collect_child_slots(std::vector<std::unique_ptr<Node>*>&) {}
+    virtual void espacio_de_hijos(std::vector<std::unique_ptr<Nodo>*>&) {}
 };
 
-// Alias para simplificar la escritura: un arbol (o subarbol) es un puntero unico a un Node
-using Tree = std::unique_ptr<Node>;
+// Alias para simplificar la escritura: un arbol (o subarbol) es un puntero unico a un Nodo
+using Arbol = std::unique_ptr<Nodo>;
 
-// Nodo hoja que almacena un numero constante fijo (por ejemplo 2.5 o -0.75)
-class ConstantNode final : public Node {
+// Nodo hoja que almacena un numero Constante fijo (por ejemplo 2.5 o -0.75)
+class ConstanteNodo final : public Nodo {
 public:
-    // Construye una constante con el valor numerico indicado
-    explicit ConstantNode(double constant_value);
+    // Construye una Constante con el valor numerico indicado
+    explicit ConstanteNodo(double Constante_value);
 
-    // Devuelve el valor constante almacenado
-    double value() const noexcept { return constant_value_; }
+    // Identifica este nodo como Constantee
+    TipoNodo tipo() const noexcept final override { return TipoNodo::Constante; }
 
-    // Siempre devuelve el valor constante sin depender de las variables de entrada
-    double eval_row(const double* variables, std::size_t variable_count) const final override;
+    // Devuelve el valor Constante almacenado
+    double value() const noexcept { return Constante_value_; }
 
-    // Llena `output_buffer` con el valor constante para cada fila del bloque
-    void eval_chunk(const double* const* rows, std::size_t variable_count,
-                    std::size_t row_count, double* output_buffer) const final override;
+    // Siempre devuelve el valor Constante sin depender de las variables de entrada
+    double eval_fila(const double* variables, std::size_t variable_count) const final override;
 
-    // Convierte la constante a texto con la precision solicitada
-    std::string expression(int precision = 8) const override;
+    // Llena `buffer_salida` con el valor Constante para cada fila del bloque
+    void eval_chunk(const double* const* filas, std::size_t variable_count, std::size_t num_fila, double* buffer_salida) const final override;
 
-    // Clona este nodo constante
-    Tree clone() const override;
+    // Convierte la Constante a texto con la precision solicitada
+    std::string expresion(int precision = 8) const override;
+
+    // Clona este nodo Constante
+    Arbol clone() const override;
 
     // Una hoja siempre cuenta como 1 nodo
-    std::size_t node_count() const override;
+    std::size_t num_Nodo() const override;
 
     // Una hoja siempre tiene profundidad 0
-    int depth() const override;
+    int profundidad() const override;
 
 private:
-    double constant_value_ = 0.0; // Valor numerico constante
+    double Constante_value_ = 0.0; // Valor numerico Constante
 };
 
-// Nodo hoja que lee una variable de entrada del dataset (indice 0 -> x1, indice 1 -> x2, ...)
-class VariableNode final : public Node {
+// Nodo hoja que lee una variable de entrada del dataset (indice 0 -> x1, indice 1 -> x2)
+class VariableNodo final : public Nodo {
 public:
-    // Construye un nodo que lee la columna `variable_index` (base 0)
-    explicit VariableNode(std::size_t variable_index);
+    // Construye un nodo que lee la columna `indice_col` (base 0)
+    explicit VariableNodo(std::size_t indice_col);
+
+    // Identifica este nodo como referencia a variable
+    TipoNodo tipo() const noexcept final override { return TipoNodo::Variable; }
 
     // Devuelve el indice de columna que lee este nodo
-    std::size_t index() const noexcept { return variable_index_; }
+    std::size_t indice() const noexcept { return indice_col_; }
 
-    // Lee `variables[variable_index_]` para una sola fila
-    double eval_row(const double* variables, std::size_t variable_count) const final override;
+    // Lee `variables[indice_col_]` para una sola fila
+    double eval_fila(const double* variables, std::size_t variable_count) const final override;
 
-    // Lee `rows[row_idx][variable_index_]` para cada fila del bloque
-    void eval_chunk(const double* const* rows, std::size_t variable_count,
-                    std::size_t row_count, double* output_buffer) const final override;
+    // Lee `filas[indice_fila][indice_col_]` para cada fila del bloque
+    void eval_chunk(const double* const* filas, std::size_t variable_count, std::size_t num_fila, double* buffer_salida) const final override;
 
     // Devuelve el nombre de la variable en texto (por ejemplo "x1")
-    std::string expression(int precision = 8) const override;
+    std::string expresion(int precision = 8) const override;
 
     // Clona este nodo variable
-    Tree clone() const override;
+    Arbol clone() const override;
 
     // Una hoja siempre cuenta como 1 nodo
-    std::size_t node_count() const override;
+    std::size_t num_Nodo() const override;
 
     // Una hoja siempre tiene profundidad 0
-    int depth() const override;
+    int profundidad() const override;
 
 private:
-    std::size_t variable_index_ = 0; // Indice de la variable en la fila de entrada
+    std::size_t indice_col_ = 0; // Indice de la variable en la fila de entrada
 };
 
-// Nodo unario que calcula la raiz cuadrada protegida: sqrt(max(hijo, 0.0))
-class SqrtNode final : public Node {
+// Nodo unitario que calcula la Raiz cuadrada
+class RaizCNodo final : public Nodo {
 public:
-    // Construye un nodo raiz cuadrada tomando posesion del subarbol `child_node`
-    explicit SqrtNode(Tree child_node);
+    // Construye un nodo RaizC tomando posesion del subarbol `hijos_Nodo`
+    explicit RaizCNodo(Arbol hijos_Nodo);
+
+    // Identifica este nodo como operado Raiz cuadrada
+    TipoNodo tipo() const noexcept final override { return TipoNodo::RaizC; }
 
     // Devuelve una referencia constante al subarbol hijo
-    const Node& child() const noexcept { return *child_node_; }
+    const Nodo& hijos() const noexcept { return *hijos_Nodo_; }
 
     // Devuelve una referencia modificable al puntero del hijo (para simplificar o mutar)
-    Tree& child_slot() noexcept { return child_node_; }
+    Arbol& hijos_slot() noexcept { return hijos_Nodo_; }
 
-    // Evalua el hijo para una fila y calcula su raiz cuadrada protegida
-    double eval_row(const double* variables, std::size_t variable_count) const final override;
+    // Evalua el hijo para una fila y calcula su raiz cuadrada
+    double eval_fila(const double* variables, std::size_t variable_count) const final override;
 
-    // Evalua el hijo por bloque (chunk) y aplica raiz cuadrada protegida a cada elemento
-    void eval_chunk(const double* const* rows, std::size_t variable_count,
-                    std::size_t row_count, double* output_buffer) const final override;
+// Evalua el hijo por bloque (chunk) y aplica raiz cuadrada protegida a cada elemento
 
-    // Devuelve el texto "sqrt(<expresion_del_hijo>)"
-    std::string expression(int precision = 8) const override;
+    void eval_chunk(const double* const* filas, std::size_t variable_count, std::size_t num_fila, double* buffer_salida) const final override;
+
+    // Devuelve el texto "RaizC(<expresion_del_hijo>)"
+    std::string expresion(int precision = 8) const override;
 
     // Clona este nodo y recursivamente su subarbol hijo
-    Tree clone() const override;
+    Arbol clone() const override;
 
     // Devuelve 1 mas la cantidad de nodos del hijo
-    std::size_t node_count() const override;
+    std::size_t num_Nodo() const override;
 
     // Devuelve 1 mas la profundidad del hijo
-    int depth() const override;
+    int profundidad() const override;
 
     // Recolecta las ranuras modificables del subarbol hijo
-    void collect_child_slots(std::vector<Tree*>& slots) override;
+    void espacio_de_hijos(std::vector<Arbol*>& espacios) override;
 
 private:
-    Tree child_node_; // Subarbol argumento de la raiz cuadrada
+    Arbol hijos_Nodo_; // Subarbol argumento de la RaizC cuadrada
 };
 
 // Clase base intermedia para operadores matematicos con dos hijos (izquierdo y derecho)
-class BinaryOpNode : public Node {
+class OpBinariaNodo : public Nodo {
 public:
-    // Construye un nodo binario tomando posesion de `left_node` y `right_node`
-    BinaryOpNode(Tree left_node, Tree right_node);
+    // Construye un nodo binario tomando posesion de `Nodo_izq` y `Nodo_der`
+    OpBinariaNodo(Arbol Nodo_izq, Arbol Nodo_der);
 
     // Accesos de lectura y escritura a los subarboles izquierdo y derecho
-    const Node& left() const noexcept { return *left_node_; }
-    const Node& right() const noexcept { return *right_node_; }
-    Tree& left_slot() noexcept { return left_node_; }
-    Tree& right_slot() noexcept { return right_node_; }
+    const Nodo& izquierda() const noexcept { return *Nodo_izq_; }
+    const Nodo& derecha() const noexcept { return *Nodo_der_; }
+    Arbol& izquierda_slot() noexcept { return Nodo_izq_; }
+    Arbol& derecha_slot() noexcept { return Nodo_der_; }
 
     // Devuelve 1 mas los nodos de ambos hijos
-    std::size_t node_count() const override;
+    std::size_t num_Nodo() const override;
 
     // Devuelve 1 mas la mayor profundidad entre el hijo izquierdo y el derecho
-    int depth() const override;
+    int profundidad() const override;
 
     // Recolecta las ranuras modificables de ambos subarboles
-    void collect_child_slots(std::vector<Tree*>& slots) override;
+    void espacio_de_hijos(std::vector<Arbol*>& espacios) override;
 
     // Aplica la operacion aritmetica concreta sobre dos valores ya calculados
-    virtual double apply(double left_value, double right_value) const noexcept = 0;
+    virtual double apply(double izquierda_value, double derecha_value) const noexcept = 0;
 
     // Evalua ambos hijos para una fila y combina sus valores con `apply`
-    double eval_row(const double* variables, std::size_t variable_count) const override;
+    double eval_fila(const double* variables, std::size_t variable_count) const override;
 
     // Evalua ambos hijos por bloque (chunk) y combina cada par de resultados con `apply`
-    void eval_chunk(const double* const* rows, std::size_t variable_count,
-                    std::size_t row_count, double* output_buffer) const override;
+    void eval_chunk(const double* const* filas, std::size_t variable_count, std::size_t num_fila, double* buffer_salida) const override;
 
     // Devuelve la expresion en texto "(<izquierda> <simbolo> <derecha>)"
-    std::string expression(int precision = 8) const override;
+    std::string expresion(int precision = 8) const override;
 
 protected:
     // Devuelve el caracter del operador ('+', '-', '*', '/') para formatear la expresion
     virtual char symbol() const noexcept = 0;
 
-    Tree left_node_;  // Subarbol operando izquierdo
-    Tree right_node_; // Subarbol operando derecho
+    Arbol Nodo_izq_;  // Subarbol operando izquierdo
+    Arbol Nodo_der_; // Subarbol operando derecho
 };
 
-// Nodo concreto de suma: (left + right)
-class AddNode final : public BinaryOpNode {
+// Nodo concreto de suma: (izquierda + derecha)
+class SumaNodo final : public OpBinariaNodo {
 public:
-    using BinaryOpNode::BinaryOpNode;
-    Tree clone() const override;
-    double apply(double left_value, double right_value) const noexcept final override {
-        return left_value + right_value;
+    using OpBinariaNodo::OpBinariaNodo;
+    TipoNodo tipo() const noexcept final override { return TipoNodo::Suma; }
+    Arbol clone() const override;
+    double apply(double izquierda_value, double derecha_value) const noexcept final override {
+        return izquierda_value + derecha_value;
     }
 
 protected:
     char symbol() const noexcept final override { return '+'; }
 };
 
-// Nodo concreto de resta: (left - right)
-class SubtractNode final : public BinaryOpNode {
+// Nodo concreto de resta: (izquierda - derecha)
+class RestaNodo final : public OpBinariaNodo {
 public:
-    using BinaryOpNode::BinaryOpNode;
-    Tree clone() const override;
-    double apply(double left_value, double right_value) const noexcept final override {
-        return left_value - right_value;
+    using OpBinariaNodo::OpBinariaNodo;
+    TipoNodo tipo() const noexcept final override { return TipoNodo::Resta; }
+    // Cambio: identifica este nodo binario como resta sin RTTI.
+    Arbol clone() const override;
+    double apply(double izquierda_value, double derecha_value) const noexcept final override {
+        return izquierda_value - derecha_value;
     }
 
 protected:
     char symbol() const noexcept final override { return '-'; }
 };
 
-// Nodo concreto de multiplicacion: (left * right)
-class MultiplyNode final : public BinaryOpNode {
+// Nodo concreto de multiplicacion: (izquierda * derecha)
+class MultiplicaNodo final : public OpBinariaNodo {
 public:
-    using BinaryOpNode::BinaryOpNode;
-    Tree clone() const override;
-    double apply(double left_value, double right_value) const noexcept final override {
-        return left_value * right_value;
+    using OpBinariaNodo::OpBinariaNodo;
+    TipoNodo tipo() const noexcept final override { return TipoNodo::Multiplica; }
+    // Cambio: identifica este nodo binario como multiplicacion sin RTTI.
+    Arbol clone() const override;
+    double apply(double izquierda_value, double derecha_value) const noexcept final override {
+        return izquierda_value * derecha_value;
     }
 
 protected:
@@ -245,11 +269,13 @@ protected:
 };
 
 // Nodo concreto de division protegida contra denominadores cercanos a cero
-class DivideNode final : public BinaryOpNode {
+class DivideNodo final : public OpBinariaNodo {
 public:
-    using BinaryOpNode::BinaryOpNode;
-    Tree clone() const override;
-    double apply(double left_value, double right_value) const noexcept final override;
+    using OpBinariaNodo::OpBinariaNodo;
+    TipoNodo tipo() const noexcept final override { return TipoNodo::Divide; }
+    // Cambio: identifica este nodo binario como division protegida sin RTTI.
+    Arbol clone() const override;
+    double apply(double izquierda_value, double derecha_value) const noexcept final override;
 
 protected:
     char symbol() const noexcept final override { return '/'; }
@@ -273,54 +299,54 @@ struct Dataset {
     static Dataset from_csv(const std::string& filename);
 };
 
-// Convierte una expresion en texto (ej. "((x1 + 2.0) * x2)") en un arbol de nodos
-Tree parse_expression(const std::string& expression_text);
+// Convierte una expresion en texto (ej. "((x1 + (x2 * 0.5)) - (2.0 + 3.0))") en un arbol de nodos
+Arbol parse_expresion(const std::string& expresion_text);
 
 // Clona completamente un arbol
-Tree clone(const Node& root);
+Arbol clone(const Nodo& root);
 
 // Cuenta el total de nodos de un arbol
-std::size_t node_count(const Node& root);
+std::size_t num_Nodo(const Nodo& root);
 
-// Calcula la profundidad maxima de un arbol (una raiz hoja tiene profundidad 0)
-int tree_depth(const Node& root);
+// Calcula la profundidad maxima de un arbol (una RaizC hoja tiene profundidad 0)
+int Arbol_profundidad(const Nodo& root);
 
-// Simplifica subarboles compuestos solo por constantes (plegado de constantes)
-Tree simplify_constants(Tree root);
+// Simplifica subarboles compuestos solo por Constantees (plegado de Constantees)
+Arbol simplify_Constantes(Arbol root);
 
-// Genera un arbol aleatorio permitiendo que las ramas terminen antes de `max_depth`
-Tree grow_random(int max_depth, std::size_t variable_count, std::mt19937_64& rng);
+// Genera un arbol aleatorio permitiendo que las ramas terminen antes de `max_profundidad`
+Arbol grow_random(int max_profundidad, std::size_t variable_count, std::mt19937_64& rng);
 
-// Genera un arbol completo donde todas las ramas llegan hasta `exact_depth`
-Tree grow_full(int exact_depth, std::size_t variable_count, std::mt19937_64& rng);
+// Genera un arbol completo donde todas las ramas llegan hasta `exact_profundidad`
+Arbol grow_full(int exact_profundidad, std::size_t variable_count, std::mt19937_64& rng);
 
 // Calcula el Error Cuadratico Medio (MSE) evaluando por bloques (chunks) sobre el dataset,
 // con soporte de corte temprano exacto cuando se especifica `max_mse_cut`
-double fitness(const Node& root, const Dataset& data,
+double fitness(const Nodo& root, const Dataset& data,
                double max_mse_cut = std::numeric_limits<double>::infinity());
 
 // Cruza dos arboles clonandolos e intercambiando un subarbol al azar entre ambos
-std::pair<Tree, Tree> crossover(const Node& parent_a, const Node& parent_b, std::mt19937_64& rng);
+std::pair<Arbol, Arbol> crossover(const Nodo& parent_a, const Nodo& parent_b, std::mt19937_64& rng);
 
 // Muta un arbol clonandolo y sustituyendo un subarbol elegido al azar por uno nuevo
-Tree mutation(const Node& parent, std::size_t variable_count,
-              std::mt19937_64& rng, int new_subtree_max_depth = 3);
+Arbol mutation(const Nodo& parent, std::size_t variable_count,
+              std::mt19937_64& rng, int new_subArbol_max_profundidad = 3);
 
-// Cruza dos arboles verificando antes de clonar que ambos hijos respeten `max_depth`
-std::pair<Tree, Tree> depth_protected_crossover(const Node& parent_a, const Node& parent_b,
-                                                int max_depth, std::mt19937_64& rng);
+// Cruza dos arboles verificando antes de clonar que ambos hijos respeten `max_profundidad`
+std::pair<Arbol, Arbol> profundidad_protected_crossover(const Nodo& parent_a, const Nodo& parent_b,
+                                                int max_profundidad, std::mt19937_64& rng);
 
-// Muta un arbol verificando antes de clonar que el hijo respete `max_depth`
-Tree depth_protected_mutation(const Node& parent, std::size_t variable_count,
-                              int max_depth, std::mt19937_64& rng);
+// Muta un arbol verificando antes de clonar que el hijo respete `max_profundidad`
+Arbol profundidad_protected_mutation(const Nodo& parent, std::size_t variable_count,
+                              int max_profundidad, std::mt19937_64& rng);
 
 // Parametros de configuracion para ejecutar el ciclo evolutivo completo
 struct GPOptions {
     std::size_t population_size = 40; // Tamano de la poblacion (debe ser multiplo de 4 y >= 4)
-    int max_depth = 5;                // Profundidad maxima permitida para los arboles
+    int max_profundidad = 5;                // Profundidad maxima permitida para los arboles
     std::size_t generations = 5;      // Numero de generaciones a ejecutar
     std::uint64_t seed = 42;          // Semilla para reproducibilidad determinista
-    bool fold_constants = true;       // Activa o desactiva el plegado de constantes
+    bool fold_Constantes = true;       // Activa o desactiva el plegado de Constantees
     bool early_cut = true;            // Activa o desactiva el corte temprano en fitness
     bool order_by_parent = true;      // Activa o desactiva ordenar padres por calificacion
     bool skip_duplicates = true;      // Activa o desactiva reutilizar MSE en mutaciones identicas
@@ -329,7 +355,7 @@ struct GPOptions {
 
 // Resultado final devuelto por `full_gp`
 struct GPResult {
-    Tree best;                                       // Mejor arbol encontrado
+    Arbol best;                                       // Mejor arbol encontrado
     double best_fitness = 0.0;                       // Mejor MSE alcanzado
     std::vector<double> best_fitness_per_generation; // Mejor MSE en cada generacion (indice 0 = inicial)
 };
@@ -354,17 +380,17 @@ GPBenchmark benchmark_gp(const Dataset& data, const GPOptions& options);
 
 // Resultados del benchmark aislado del operador de cruza
 struct CrossoverTiming {
-    int depth = 0;
-    std::size_t trees = 0;
-    std::size_t resident_trees = 0;
+    int profundidad = 0;
+    std::size_t Arbols = 0;
+    std::size_t resident_Arbols = 0;
     std::size_t crossovers = 0;
     double seconds = 0.0;
     double mean_seconds_per_crossover = 0.0;
-    double mean_nodes_per_tree = 0.0;
+    double mean_Nodos_per_Arbol = 0.0;
 };
 
 // Mide exclusivamente el tiempo de ejecucion de `crossover`
-CrossoverTiming benchmark_crossover(std::size_t trees, int depth,
+CrossoverTiming benchmark_crossover(std::size_t Arbols, int profundidad,
                                       std::size_t variables,
                                       std::uint64_t seed = 42,
                                       std::size_t batch_pairs = 0);
