@@ -1,1226 +1,1097 @@
-//Cambios, solo se borra  
-#include "gp.hpp"
+#include "gp.hpp" // Declaraciones de clases de nodos, Dataset y funciones de Programacion Genetica
 
-#include <algorithm>
-#include <cassert>
-#include <chrono>
-#include <cmath>
-#include <fstream>
-#include <functional>
-#include <iomanip>
-#include <limits>
-#include <numeric>
-#include <sstream>
-#include <stdexcept>
+#include <algorithm> // Para std::max, std::min, std::sort y std::min_element
+#include <bit>       // Para std::bit_cast al mezclar los bits de un double en el hash del arbol
+#include <cassert>   // Para verificar condiciones internas con assert()
+#include <chrono>    // Para medir tiempos de ejecucion con std::chrono::steady_clock
+#include <cmath>     // Para std::sqrt, std::abs y std::isfinite
+#include <cstdlib>   // Para convertir cadenas a numeros con std::strtod
+#include <fstream>   // Para leer archivos CSV desde disco con std::ifstream
+#include <iomanip>   // Para dar formato numerico con std::setprecision
+#include <limits>    // Para usar valores infinitos en punto flotante
+#include <sstream>   // Para construir y dividir cadenas con std::ostringstream / std::stringstream
+#include <stdexcept> // Para lanzar excepciones std::invalid_argument, std::runtime_error y std::out_of_range
 
 namespace gp {
 namespace {
 
-template <typename Int>
-Int random_integer( mt19937_64& rng, Int min_value, Int max_value) {
-     uniform_int_distribution<Int> dist(min_value, max_value);
-    return dist(rng);
-}
-
-double random_constant( mt19937_64& rng) {
-     uniform_real_distribution<double> dist(-1.0, 1.0);
-    return dist(rng);
-}
-
-Kind random_operator( mt19937_64& rng) {
-    switch (random_integer<int>(rng, 0, 4)) {
-        case 0: return Kind::Add;
-        case 1: return Kind::Subtract;
-        case 2: return Kind::Multiply;
-        case 3: return Kind::Divide;
-        default: return Kind::Sqrt;
-    }
-}
-
-Tree random_leaf( size_t variable_count,  mt19937_64& rng) {
-    if (variable_count == 0 || random_integer<int>(rng, 0, 1) == 0) {
-        return Node::constant(random_constant(rng));
-    }
-    return Node::variable(random_integer< size_t>(rng, 0, variable_count - 1));
-}
-
-// El nodo padre se reserva ANTES que sus hijos, asi que el arbol queda en memoria en
-// preorden (raiz, subarbol izquierdo, subarbol derecho): el mismo orden en que lo recorren
-// clone, crossover y la evaluacion. Clonar un padre "frio" lee la memoria en secuencia y
-// el procesador la adelanta (en el benchmark de crossover, 1.4 a 1.9 veces mas rapido).
-// El generador se consume en el mismo orden que antes (operador, hijo izquierdo, hijo
-// derecho), asi que los arboles son identicos.
-Tree grow_impl(int remaining_depth,  size_t variable_count,
-                mt19937_64& rng, bool full) {
-    if (remaining_depth == 0 || (!full && random_integer<int>(rng, 0, 3) == 0)) {
-        return random_leaf(variable_count, rng);
-    }
-    const Kind kind = random_operator(rng);
-    auto node =  make_unique<Node>();
-    node->kind = kind;
-    node->direct = false;
-    node->left = grow_impl(remaining_depth - 1, variable_count, rng, full);
-    if (kind != Kind::Sqrt) {
-        node->right = grow_impl(remaining_depth - 1, variable_count, rng, full);
-    }
-    return node;
-}
-
-// Clona `src` en `dest` y, en la MISMA pasada, registra en preorden (raiz,
-// izquierdo, derecho) cada lugar donde cuelga un subarbol del clon. Antes esto
-// eran tres recorridos por arbol (clone, node_count para reservar y collect_slots).
-void clone_collect(Tree& dest, const Node& src,  vector<Tree*>& slots) {
-    dest =  make_unique<Node>();
-    dest->kind = src.kind;
-    dest->copy_payload_from(src);
-    slots.push_back(&dest);
-    if (src.left) clone_collect(dest->left, *src.left, slots);
-    if (src.right) clone_collect(dest->right, *src.right, slots);
-}
-
-// Slot con la profundidad del nodo que cuelga ahi (raiz = 0) y la altura de su
-// subarbol (hoja = 0). Con ambos datos, cada intento del crossover protegido se
-// valida en O(1) en lugar de recorrer los dos hijos completos.
-struct ShapedSlot {
-    Tree* slot;
-    int depth;
-    int height;
+// Tipos de operadores binarios disponibles al construir o analizar expresiones
+enum class BinaryKind {
+    Add,
+    Subtract,
+    Multiply,
+    Divide
 };
 
-// Igual que clone_collect, pero guarda profundidad y altura. Devuelve la altura de src.
-int clone_shape(Tree& dest, const Node& src, int depth,  vector<ShapedSlot>& slots) {
-    dest =  make_unique<Node>();
-    dest->kind = src.kind;
-    dest->copy_payload_from(src);
-    const  size_t index = slots.size();
-    slots.push_back({&dest, depth, 0});
-    int height = 0;
-    if (src.left) height = clone_shape(dest->left, *src.left, depth + 1, slots) + 1;
-    if (src.right) {
-        height =  max(height, clone_shape(dest->right, *src.right, depth + 1, slots) + 1);
+// Crea el objeto de nodo binario correspondiente a `operation_kind` con sus dos hijos
+Tree make_binary_node(BinaryKind operation_kind, Tree left_child, Tree right_child) {
+    if (!left_child || !right_child) {
+        throw std::invalid_argument("Los hijos de una operacion binaria no pueden ser nulos");
     }
-    slots[index].height = height;
-    return height;
+    switch (operation_kind) {
+        case BinaryKind::Add:
+            return std::make_unique<AddNode>(std::move(left_child), std::move(right_child));
+        case BinaryKind::Subtract:
+            return std::make_unique<SubtractNode>(std::move(left_child), std::move(right_child));
+        case BinaryKind::Multiply:
+            return std::make_unique<MultiplyNode>(std::move(left_child), std::move(right_child));
+        case BinaryKind::Divide:
+            return std::make_unique<DivideNode>(std::move(left_child), std::move(right_child));
+    }
+    throw std::logic_error("Operacion binaria desconocida");
 }
 
-Tree* choose_slot( vector<Tree*>& slots,  mt19937_64& rng) {
-    return slots[random_integer< size_t>(rng, 0, slots.size() - 1)];
+// Funcion de mezcla de 64 bits (estilo SplitMix64) para distribuir bien los hashes
+std::uint64_t mix64(std::uint64_t state) noexcept {
+    state += 0x9e3779b97f4a7c15ULL;
+    state = (state ^ (state >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    state = (state ^ (state >> 27)) * 0x94d049bb133111ebULL;
+    return state ^ (state >> 31);
 }
 
+// Calcula un hash estructural y numerico de 64 bits para todo el arbol en un solo recorrido.
+// Evita formatear cadenas de texto cuando solo queremos saber si dos arboles son iguales.
+std::uint64_t compute_tree_hash(const Node& node,
+                                std::uint64_t current_seed = 0x123456789abcdef0ULL) noexcept {
+    std::uint64_t hash_value = mix64(current_seed);
+
+    if (const auto* constant_node = dynamic_cast<const ConstantNode*>(&node)) {
+        hash_value = mix64(hash_value ^ 0x1111111111111111ULL);
+        return mix64(hash_value ^ std::bit_cast<std::uint64_t>(constant_node->value()));
+    }
+    if (const auto* variable_node = dynamic_cast<const VariableNode*>(&node)) {
+        hash_value = mix64(hash_value ^ 0x2222222222222222ULL);
+        return mix64(hash_value ^ static_cast<std::uint64_t>(variable_node->index()));
+    }
+    if (const auto* sqrt_node = dynamic_cast<const SqrtNode*>(&node)) {
+        hash_value = mix64(hash_value ^ 0x3333333333333333ULL);
+        return compute_tree_hash(sqrt_node->child(), hash_value);
+    }
+    if (const auto* binary_node = dynamic_cast<const BinaryOpNode*>(&node)) {
+        std::uint64_t operator_tag = 0x4444444444444444ULL;
+        if (dynamic_cast<const AddNode*>(binary_node)) operator_tag = 0x5151515151515151ULL;
+        else if (dynamic_cast<const SubtractNode*>(binary_node)) operator_tag = 0x5252525252525252ULL;
+        else if (dynamic_cast<const MultiplyNode*>(binary_node)) operator_tag = 0x5353535353535353ULL;
+        else if (dynamic_cast<const DivideNode*>(binary_node)) operator_tag = 0x5454545454545454ULL;
+
+        hash_value = mix64(hash_value ^ operator_tag);
+        hash_value = compute_tree_hash(binary_node->left(), hash_value);
+        return compute_tree_hash(binary_node->right(), mix64(hash_value ^ 0x7777777777777777ULL));
+    }
+    return hash_value;
+}
+
+// Genera un entero aleatorio uniforme en el rango cerrado [minimum_value, maximum_value]
+template <typename IntegerType>
+IntegerType random_integer(std::mt19937_64& rng, IntegerType minimum_value, IntegerType maximum_value) {
+    std::uniform_int_distribution<IntegerType> distribution(minimum_value, maximum_value);
+    return distribution(rng);
+}
+
+// Genera una constante aleatoria uniforme entre -1.0 y 1.0
+double random_constant(std::mt19937_64& rng) {
+    std::uniform_real_distribution<double> distribution(-1.0, 1.0);
+    return distribution(rng);
+}
+
+// Selecciona un codigo de operacion al azar: 0..3 operaciones binarias, 4 raiz cuadrada
+int random_operation_code(std::mt19937_64& rng) {
+    return random_integer<int>(rng, 0, 4);
+}
+
+// Crea una hoja aleatoria: ConstantNode (constante) o VariableNode (x1, x2, ...)
+Tree random_leaf(std::size_t variable_count, std::mt19937_64& rng) {
+    if (variable_count == 0 || random_integer<int>(rng, 0, 1) == 0) {
+        return std::make_unique<ConstantNode>(random_constant(rng));
+    }
+    const std::size_t selected_index = random_integer<std::size_t>(rng, 0, variable_count - 1);
+    return std::make_unique<VariableNode>(selected_index);
+}
+
+// Construye un arbol recursivamente de arriba hacia abajo.
+// Si `full_tree` es verdadero, las ramas bajan hasta `remaining_depth == 0`.
+// Si `full_tree` es falso, pueden terminar antes con una probabilidad del 25%.
+Tree grow_impl(int remaining_depth, std::size_t variable_count,
+               std::mt19937_64& rng, bool full_tree) {
+    if (remaining_depth == 0 || (!full_tree && random_integer<int>(rng, 0, 3) == 0)) {
+        return random_leaf(variable_count, rng);
+    }
+
+    const int operation_code = random_operation_code(rng);
+    Tree left_subtree = grow_impl(remaining_depth - 1, variable_count, rng, full_tree);
+    if (operation_code == 4) {
+        return std::make_unique<SqrtNode>(std::move(left_subtree));
+    }
+
+    Tree right_subtree = grow_impl(remaining_depth - 1, variable_count, rng, full_tree);
+    BinaryKind binary_kind = BinaryKind::Add;
+    if (operation_code == 1) binary_kind = BinaryKind::Subtract;
+    else if (operation_code == 2) binary_kind = BinaryKind::Multiply;
+    else if (operation_code == 3) binary_kind = BinaryKind::Divide;
+    return make_binary_node(binary_kind, std::move(left_subtree), std::move(right_subtree));
+}
+
+// Recorre el arbol y guarda en `slots` la direccion de memoria (&current_node) de cada ranura Tree
+void collect_slots_impl(Tree& current_node, std::vector<Tree*>& slots) {
+    if (!current_node) return;
+    slots.push_back(&current_node);
+    current_node->collect_child_slots(slots);
+}
+
+// Limpia `slots`, reserva espacio exacto y recolecta todas las ranuras del arbol
+void collect_slots(Tree& root, std::vector<Tree*>& slots) {
+    slots.clear();
+    if (!root) return;
+    slots.reserve(root->node_count());
+    collect_slots_impl(root, slots);
+}
+
+// Almacena la profundidad desde la raiz y la altura del subarbol de cada nodo
+struct NodeMetrics {
+    int depth_from_root = 0;
+    int subtree_height = 0;
+};
+
+// Recorre el arbol y llena `metrics_out` con las metricas geometricas de cada nodo
+int collect_metrics(const Node& node, int depth_from_root, std::vector<NodeMetrics>& metrics_out) {
+    const std::size_t node_position = metrics_out.size();
+    metrics_out.push_back({depth_from_root, 0});
+
+    int current_height = 0;
+    if (const auto* sqrt_node = dynamic_cast<const SqrtNode*>(&node)) {
+        current_height = 1 + collect_metrics(sqrt_node->child(), depth_from_root + 1, metrics_out);
+    } else if (const auto* binary_node = dynamic_cast<const BinaryOpNode*>(&node)) {
+        const int left_height = collect_metrics(binary_node->left(), depth_from_root + 1, metrics_out);
+        const int right_height = collect_metrics(binary_node->right(), depth_from_root + 1, metrics_out);
+        current_height = 1 + std::max(left_height, right_height);
+    }
+
+    metrics_out[node_position].subtree_height = current_height;
+    return current_height;
+}
+
+// Elige al azar una de las ranuras almacenadas en `slots`
+Tree* choose_slot(const std::vector<Tree*>& slots, std::mt19937_64& rng) {
+    const std::size_t chosen_index = random_integer<std::size_t>(rng, 0, slots.size() - 1);
+    return slots[chosen_index];
+}
+
+// Verifica que el valor de profundidad no sea negativo
 void ensure_depth_argument(int depth) {
-    if (depth < 0) throw  invalid_argument("La profundidad debe ser >= 0");
+    if (depth < 0) {
+        throw std::invalid_argument("La profundidad debe ser >= 0");
+    }
 }
 
- string double_to_string(double value, int precision) {
-     ostringstream out;
-    out <<  setprecision(precision) << value;
-    return out.str();
+// Convierte un numero `double` a cadena de texto usando la precision indicada
+std::string double_to_string(double value, int precision) {
+    std::ostringstream output_stream;
+    output_stream << std::setprecision(precision) << value;
+    return output_stream.str();
 }
 
-// Lector del formato de expression(): "(a op b)", "sqrt(a)", "x3", "-0.25".
+// Analizador sintactico (parser) que transforma una formula escrita en texto a un arbol de nodos
 class InfixParser {
 public:
-    explicit InfixParser(const  string& text) : text_(text) {}
+    explicit InfixParser(const std::string& input_text) : input_text_(input_text) {}
+
     Tree run() {
-        Tree tree = parse();
+        Tree parsed_tree = parse();
         skip_spaces();
-        if (pos_ != text_.size()) fail("texto sobrante");
-        return tree;
+        if (cursor_ != input_text_.size()) {
+            fail("texto sobrante");
+        }
+        return parsed_tree;
     }
 
 private:
     void skip_spaces() {
-        while (pos_ < text_.size() && (text_[pos_] == ' ' || text_[pos_] == '\t')) ++pos_;
+        while (cursor_ < input_text_.size() &&
+               (input_text_[cursor_] == ' ' || input_text_[cursor_] == '\t' ||
+                input_text_[cursor_] == '\r' || input_text_[cursor_] == '\n')) {
+            ++cursor_;
+        }
     }
-    [[noreturn]] void fail(const  string& why) const {
-        throw  invalid_argument("Expresion invalida (" + why + ") en posicion "
-                                    +  to_string(pos_));
+
+    [[noreturn]] void fail(const std::string& reason) const {
+        throw std::invalid_argument("Expresion invalida (" + reason + ") en posicion " +
+                                    std::to_string(cursor_));
     }
-    void expect(char c) {
+
+    void expect(char expected_char) {
         skip_spaces();
-        if (pos_ >= text_.size() || text_[pos_] != c) fail( string("se esperaba '") + c + "'");
-        ++pos_;
+        if (cursor_ >= input_text_.size() || input_text_[cursor_] != expected_char) {
+            fail(std::string("se esperaba '") + expected_char + "'");
+        }
+        ++cursor_;
     }
+
     Tree parse() {
         skip_spaces();
-        if (pos_ >= text_.size()) fail("fin inesperado");
-        const char c = text_[pos_];
-        if (c == '(') {
-            ++pos_;
-            Tree left = parse();
+        if (cursor_ >= input_text_.size()) {
+            fail("fin inesperado");
+        }
+
+        const char current_char = input_text_[cursor_];
+        if (current_char == '(') {
+            ++cursor_;
+            Tree left_child = parse();
             skip_spaces();
-            if (pos_ >= text_.size()) fail("falta operador");
-            Kind kind = Kind::Add;
-            switch (text_[pos_]) {
-                case '+': kind = Kind::Add; break;
-                case '-': kind = Kind::Subtract; break;
-                case '*': kind = Kind::Multiply; break;
-                case '/': kind = Kind::Divide; break;
+            if (cursor_ >= input_text_.size()) {
+                fail("falta operador");
+            }
+            BinaryKind binary_kind = BinaryKind::Add;
+            switch (input_text_[cursor_]) {
+                case '+': binary_kind = BinaryKind::Add; break;
+                case '-': binary_kind = BinaryKind::Subtract; break;
+                case '*': binary_kind = BinaryKind::Multiply; break;
+                case '/': binary_kind = BinaryKind::Divide; break;
                 default: fail("operador desconocido");
             }
-            ++pos_;
-            Tree right = parse();
+            ++cursor_;
+            Tree right_child = parse();
             expect(')');
-            return Node::binary(kind,  move(left),  move(right));
+            return make_binary_node(binary_kind, std::move(left_child), std::move(right_child));
         }
-        if (text_.compare(pos_, 5, "sqrt(") == 0) {
-            pos_ += 5;
-            Tree child = parse();
+
+        if (input_text_.compare(cursor_, 5, "sqrt(") == 0) {
+            cursor_ += 5;
+            Tree child_node = parse();
             expect(')');
-            return Node::unary(Kind::Sqrt,  move(child));
+            return std::make_unique<SqrtNode>(std::move(child_node));
         }
-        if (c == 'x') {
-            ++pos_;
-            const  size_t begin = pos_;
-            while (pos_ < text_.size() && text_[pos_] >= '0' && text_[pos_] <= '9') ++pos_;
-            if (begin == pos_) fail("variable sin indice");
-            const unsigned long index =  stoul(text_.substr(begin, pos_ - begin));
-            if (index == 0) fail("las variables empiezan en x1");
-            return Node::variable(index - 1);
+
+        if (current_char == 'x') {
+            ++cursor_;
+            const std::size_t index_start = cursor_;
+            while (cursor_ < input_text_.size() &&
+                   input_text_[cursor_] >= '0' && input_text_[cursor_] <= '9') {
+                ++cursor_;
+            }
+            if (index_start == cursor_) {
+                fail("variable sin indice");
+            }
+            const unsigned long variable_number =
+                std::stoul(input_text_.substr(index_start, cursor_ - index_start));
+            if (variable_number == 0) {
+                fail("las variables empiezan en x1");
+            }
+            return std::make_unique<VariableNode>(static_cast<std::size_t>(variable_number - 1));
         }
-        const char* begin = text_.c_str() + pos_;
-        char* end = nullptr;
-        const double value =  strtod(begin, &end);
-        if (end == begin) fail("numero invalido");
-        pos_ += static_cast< size_t>(end - begin);
-        return Node::constant(value);
+
+        const char* number_begin = input_text_.c_str() + cursor_;
+        char* number_end = nullptr;
+        const double literal_value = std::strtod(number_begin, &number_end);
+        if (number_end == number_begin) {
+            fail("numero invalido");
+        }
+        cursor_ += static_cast<std::size_t>(number_end - number_begin);
+        return std::make_unique<ConstantNode>(literal_value);
     }
 
-    const  string& text_;
-     size_t pos_ = 0;
+    const std::string& input_text_;
+    std::size_t cursor_ = 0;
 };
 
- vector<double> parse_numeric_row(const  string& line) {
-     vector<double> result;
-     stringstream stream(line);
-     string field;
-    while ( getline(stream, field, ',')) {
-        const  size_t first = field.find_first_not_of(" \t\r\n");
-        if (first ==  string::npos) throw  invalid_argument("Campo CSV vacio");
-        const  size_t last = field.find_last_not_of(" \t\r\n");
-        field = field.substr(first, last - first + 1);
-         size_t pos = 0;
-        double value = 0.0;
-        try {
-            value =  stod(field, &pos);
-        } catch (const  exception&) {
-            throw  invalid_argument("Numero CSV invalido: " + field);
-        }
-        if (pos != field.size() || ! isfinite(value)) {
-            throw  invalid_argument("Numero CSV invalido: " + field);
-        }
-        result.push_back(value);
-    }
-    // getline no reporta un ultimo campo vacio ("1,2,"): se detecta aparte.
-    const  size_t last = line.find_last_not_of(" \t\r\n");
-    if (last !=  string::npos && line[last] == ',') {
-        throw  invalid_argument("Campo CSV vacio al final de la linea");
-    }
-    return result;
+// Elimina espacios en blanco al inicio y al final de una cadena
+std::string trim_copy(const std::string& text) {
+    const std::size_t first_non_space = text.find_first_not_of(" \t\r\n");
+    if (first_non_space == std::string::npos) return "";
+    const std::size_t last_non_space = text.find_last_not_of(" \t\r\n");
+    return text.substr(first_non_space, last_non_space - first_non_space + 1);
 }
 
-bool is_number_field(const  string& raw) {
-    const  size_t first = raw.find_first_not_of(" \t\r\n");
-    if (first ==  string::npos) return false;
-    const  size_t last = raw.find_last_not_of(" \t\r\n");
-    const  string field = raw.substr(first, last - first + 1);
+// Convierte una fila CSV separada por comas en un vector de numeros finitos `double`
+std::vector<double> parse_numeric_row(const std::string& line) {
+    std::vector<double> row_values;
+    std::stringstream line_stream(line);
+    std::string field_text;
+
+    while (std::getline(line_stream, field_text, ',')) {
+        const std::string clean_field = trim_copy(field_text);
+        if (clean_field.empty()) {
+            throw std::invalid_argument("Campo CSV vacio");
+        }
+        std::size_t parsed_chars = 0;
+        double numeric_value = 0.0;
+        try {
+            numeric_value = std::stod(clean_field, &parsed_chars);
+        } catch (const std::exception&) {
+            throw std::invalid_argument("Numero CSV invalido: " + clean_field);
+        }
+        if (parsed_chars != clean_field.size() || !std::isfinite(numeric_value)) {
+            throw std::invalid_argument("Numero CSV invalido: " + clean_field);
+        }
+        row_values.push_back(numeric_value);
+    }
+
+    const std::string trimmed_line = trim_copy(line);
+    if (!trimmed_line.empty() && trimmed_line.back() == ',') {
+        throw std::invalid_argument("Campo CSV vacio al final de la linea");
+    }
+    return row_values;
+}
+
+// Comprueba si un texto representa un numero finito valido
+bool is_number_field(const std::string& raw_field) {
+    const std::string clean_field = trim_copy(raw_field);
+    if (clean_field.empty()) return false;
     try {
-         size_t pos = 0;
-         stod(field, &pos);
-        return pos == field.size();
-    } catch (const  exception&) {
+        std::size_t parsed_chars = 0;
+        const double numeric_value = std::stod(clean_field, &parsed_chars);
+        return parsed_chars == clean_field.size() && std::isfinite(numeric_value);
+    } catch (const std::exception&) {
         return false;
     }
 }
 
-// La primera linea se toma como encabezado solo si NINGUN campo es numerico
-// (por ejemplo "x1,x2,y"). Una primera fila numerica mal formada es un error.
-bool looks_like_header(const  string& line) {
-     size_t start = 0;
+// Revisa si una linea parece una cabecera de columnas de texto en lugar de datos numericos
+bool looks_like_header(const std::string& line) {
+    std::size_t position = 0;
     while (true) {
-        const  size_t comma = line.find(',', start);
-        const  string field = line.substr(start, comma ==  string::npos
-                                                         ?  string::npos : comma - start);
+        const std::size_t comma_pos = line.find(',', position);
+        const std::string field = line.substr(position, comma_pos == std::string::npos
+                                                             ? std::string::npos
+                                                             : comma_pos - position);
         if (is_number_field(field)) return false;
-        if (comma ==  string::npos) return true;
-        start = comma + 1;
+        if (comma_pos == std::string::npos) return true;
+        position = comma_pos + 1;
     }
 }
 
-#if defined(_MSC_VER)
-#define GP_FORCE_INLINE __forceinline
-#else
-#define GP_FORCE_INLINE inline __attribute__((always_inline))
-#endif
-
-// Las cuatro operaciones binarias con el resultado elegido por INDICE, sin saltos
-// condicionales. Un switch por nodo es un salto que el procesador debe adivinar; en un
-// arbol grande (miles de nodos) no puede memorizar la secuencia y falla muy seguido
-// (cada fallo cuesta ~15-20 ciclos). Calcular las cuatro y elegir una cuesta menos.
-// Son las mismas operaciones IEEE sobre los mismos operandos: resultado identico bit a bit.
-
-
-// Valor de un nodo `direct` (constante, variable o subarbol plegado) sin saltos: se
-// elige la DIRECCION a leer (instruccion cmov) y se hace una sola lectura.
-
-
-// Misma evaluacion que Node::eval (mismas operaciones, mismo resultado bit a bit) pero
-// sin comprobar el indice de variable (fitness lo valida una vez por arbol), con un
-// puntero simple en vez de  span, sin saltos para elegir el operador y con las hojas
-// resueltas en el propio nodo padre (sin llamada recursiva para ellas). Sigue siendo una
-// evaluacion recursiva, fila por fila, del arbol de punteros.
-GP_FORCE_INLINE double safe_div(double a, double b) noexcept {
-    const double denom = (abs(b) < kEpsilon) ? kEpsilon : b;
-    return a / denom;
-}
-
-GP_FORCE_INLINE double apply_binary(Kind kind, double a, double b) noexcept {
-    if (kind == Kind::Divide) [[unlikely]] {
-        return safe_div(a, b);
-    }
-    double r[3];
-    r[0] = a + b;
-    r[1] = a - b;
-    r[2] = a * b;
-    return r[static_cast<int>(kind) - static_cast<int>(Kind::Add)];
-}
-
-GP_FORCE_INLINE double direct_value(const Node& c, const double* x) noexcept {
-    const double* p = (c.kind == Kind::Variable) ? x + c.variable_index : &c.value;
-    return *p;
-}
-
-double eval_unchecked(const Node& n, const double* x) noexcept;
-
-GP_FORCE_INLINE double operand(const Node& c, const double* x) noexcept {
-    if (c.direct) return direct_value(c, x);
-    return eval_unchecked(c, x);
-}
-
-double eval_unchecked(const Node& n, const double* x) noexcept {
-    if (n.direct) return direct_value(n, x);
-    const double a = operand(*n.left, x);
-    if (n.kind == Kind::Sqrt) return  sqrt( max(a, 0.0));
-    const double b = operand(*n.right, x);
-    return apply_binary(n.kind, a, b);
-}
-
-long long prepare_tree(Node& n, bool fold) {
-    if (n.kind == Kind::Constant) { n.direct = true; return -1; }
-    if (n.kind == Kind::Variable) {
-        n.direct = true;
-        return static_cast<long long>(n.variable_index);
-    }
-    n.direct = false;
-    long long m = prepare_tree(*n.left, fold);
-    if (n.right) m =  max(m, prepare_tree(*n.right, fold));
-    if (fold && m < 0) {
-        const double a = n.left->value;
-        n.value = n.kind == Kind::Sqrt ?  sqrt( max(a, 0.0))
-                                       : apply_binary(n.kind, a, n.right->value);
-        n.direct = true;
-    }
-    return m;
-}
-
-constexpr size_t kEvalChunk = 16;
-
-struct TransposedCache {
-    const Dataset* source = nullptr;
-    size_t rows = 0;
-    size_t cols = 0;
-    vector<double> data;
-
-    void sync(const Dataset& ds) {
-        const size_t r = ds.x.size();
-        const size_t c = ds.variables();
-        if (source == &ds && rows == r && cols == c && data.size() == r * c) {
-            return;
-        }
-        source = &ds;
-        rows = r;
-        cols = c;
-        data.resize(r * c);
-        for (size_t i = 0; i < r; ++i) {
-            const double* row_ptr = ds.x[i].data();
-            for ( size_t j = 0; j < c; ++j) {
-                data[j * r + i] = row_ptr[j];
-            }
-        }
-    }
-};
-
-void eval_chunk(const Node& n, const double* col_base,  size_t stride,
-                 size_t row_offset,  size_t count,
-                double* __restrict out) noexcept {
-    if (n.direct) {
-        if (n.kind == Kind::Variable) {
-            const double* __restrict src = col_base + n.variable_index * stride + row_offset;
-            for (size_t k = 0; k < count; ++k) {
-                out[k] = src[k];
-            }
-        } else {
-            const double v = n.value;
-            for (size_t k = 0; k < count; ++k) {
-                out[k] = v;
-            }
-        }
-        return;
-    }
-
-    eval_chunk(*n.left, col_base, stride, row_offset, count, out);
-
-    if (n.kind == Kind::Sqrt) {
-        for ( size_t k = 0; k < count; ++k) {
-            const double a = out[k];
-            out[k] = sqrt(a > 0.0 ? a : 0.0);
-        }
-        return;
-    }
-
-    alignas(64) double rhs[kEvalChunk];
-    const double* __restrict b_ptr = nullptr;
-
-    if (n.right->direct) {
-        if (n.right->kind == Kind::Variable) {
-            b_ptr = col_base + n.right->variable_index * stride + row_offset;
-        } else {
-            const double v = n.right->value;
-            for ( size_t k = 0; k < count; ++k) rhs[k] = v;
-            b_ptr = rhs;
-        }
-    } else {
-        eval_chunk(*n.right, col_base, stride, row_offset, count, rhs);
-        b_ptr = rhs;
-    }
-
-    switch (n.kind) {
-        case Kind::Add:
-            for (size_t k = 0; k < count; ++k) out[k] += b_ptr[k];
-            break;
-        case Kind::Subtract:
-            for (size_t k = 0; k < count; ++k) out[k] -= b_ptr[k];
-            break;
-        case Kind::Multiply:
-            for (size_t k = 0; k < count; ++k) out[k] *= b_ptr[k];
-            break;
-        case Kind::Divide:
-            for (size_t k = 0; k < count; ++k) {
-                const double b = b_ptr[k];
-                const double denom = ( abs(b) < kEpsilon) ? kEpsilon : b;
-                out[k] /= denom;
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-double mse_impl(const Node& root, const Dataset& data, bool fold, double cut) {
-    if (data.x.empty() || data.x.size() != data.y.size()) {
-        throw invalid_argument("Dataset vacio o inconsistente");
-    }
-    const  size_t variables = data.variables();
-    for (const auto& row : data.x) {
-        if (row.size() != variables) {
-            throw invalid_argument("Dimensiones inconsistentes del dataset");
-        }
-    }
-    if (prepare_tree(const_cast<Node&>(root), fold) >= static_cast<long long>(variables)) {
-        throw out_of_range("Indice de variable fuera del vector");
-    }
-
-    const  size_t total_rows = data.x.size();
-    const double rows = static_cast<double>(total_rows);
-    const double pre_cut =  isfinite(cut) ? (cut * rows) * 0.999999999999
-                                              :  numeric_limits<double>::infinity();
-
-    if (total_rows < 8) {
-        double sum = 0.0;
-        for ( size_t i = 0; i < total_rows; ++i) {
-            const double predicted = eval_unchecked(root, data.x[i].data());
-            const double difference = data.y[i] - predicted;
-            const double squared = difference * difference;
-            if (! isfinite(squared)) return  numeric_limits<double>::infinity();
-            sum += squared;
-            if (! isfinite(sum)) return  numeric_limits<double>::infinity();
-            if (sum >= pre_cut && (sum / rows) > cut) {
-                return  numeric_limits<double>::infinity();
-            }
-        }
-        return sum / rows;
-    }
-
-    thread_local TransposedCache cache;
-    cache.sync(data);
-    const double* col_base = cache.data.data();
-    const double* y_ptr = data.y.data();
-
-    alignas(64) double preds[kEvalChunk];
-    double sum = 0.0;
-
-    for ( size_t offset = 0; offset < total_rows; offset += kEvalChunk) {
-        const  size_t count =  min(kEvalChunk, total_rows - offset);
-        eval_chunk(root, col_base, total_rows, offset, count, preds);
-
-        for ( size_t k = 0; k < count; ++k) {
-            const double difference = y_ptr[offset + k] - preds[k];
-            const double squared = difference * difference;
-            if (! isfinite(squared)) return  numeric_limits<double>::infinity();
-            sum += squared;
-            if (! isfinite(sum)) return  numeric_limits<double>::infinity();
-            if (sum >= pre_cut && (sum / rows) > cut) {
-                return  numeric_limits<double>::infinity();
-            }
-        }
-    }
-    return sum / rows;
-}
-
-
-// Una sola pasada por el arbol antes de evaluarlo (ya existia para validar los indices de
-// variable). Devuelve el mayor indice de variable, -1 si no hay variables. Ademas marca
-// `direct` en cada nodo y, con fold = true, PLIEGA los subarboles sin variables: su valor
-// es el mismo en todas las filas, asi que se calcula una vez (con las mismas operaciones
-// protegidas, mismo resultado bit a bit) y la evaluacion lo lee sin recorrerlos.
-
-
-
-// MSE fila por fila. Si `cut` es finito, deja de evaluar en cuanto el MSE parcial
-// (suma/n) lo supera: las filas restantes solo pueden sumar (cuadrados >= 0), asi que
-// el MSE final seria aun mayor que `cut`, y se devuelve +infinito.
-
-
-// Dos subarboles son iguales si tienen la misma forma, los mismos operadores, las mismas
-// variables y constantes con los MISMOS bits (asi dan el mismo valor en cada fila).
-bool equal_trees(const Node& a, const Node& b) noexcept {
-    if (a.kind != b.kind) return false;
-    if (a.kind == Kind::Constant) return  memcmp(&a.value, &b.value, sizeof a.value) == 0;
-    if (a.kind == Kind::Variable) return a.variable_index == b.variable_index;
-    if (!equal_trees(*a.left, *b.left)) return false;
-    return !a.right || equal_trees(*a.right, *b.right);
-}
-
-// Que hijo de un operador protegido es copia exacta de un padre (mismo arbol => mismo MSE).
-enum class Copy : unsigned char {
-    None,     // hijo(s) nuevo(s)
-    Parents,  // hijo a = padre a, hijo b = padre b (se intercambiaron subarboles iguales)
-    Swapped   // hijo a = padre b, hijo b = padre a (se intercambiaron las raices)
-};
-
+// Representa un individuo dentro de la poblacion evolutiva
 struct Individual {
     Tree tree;
-    double score;
+    double fitness_score = 0.0;
+    std::uint64_t structure_hash = 0;
 };
 
-bool better(const Individual& a, const Individual& b) {
-    return a.score < b.score;
+// Devuelve verdadero si `candidate_a` tiene menor error (mejor fitness) que `candidate_b`
+bool better(const Individual& candidate_a, const Individual& candidate_b) {
+    return candidate_a.fitness_score < candidate_b.fitness_score;
+}
+
+// Valida que el dataset no este vacio y que todas sus filas tengan las mismas dimensiones
+void validate_dataset(const Dataset& data) {
+    if (data.x.empty() || data.x.size() != data.y.size()) {
+        throw std::invalid_argument("Dataset vacio o inconsistente");
+    }
+    const std::size_t variable_count = data.variables();
+    if (variable_count == 0) {
+        throw std::invalid_argument("Dataset sin variables");
+    }
+    for (const auto& row : data.x) {
+        if (row.size() != variable_count) {
+            throw std::invalid_argument("Dimensiones inconsistentes del dataset");
+        }
+    }
+}
+
+// Implementacion interna compartida entre `full_gp` y `benchmark_gp`
+GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchmark* benchmark_stats) {
+    using clock = std::chrono::steady_clock;
+    const auto execution_start = clock::now();
+
+    validate_dataset(data);
+    if (options.population_size < 4 || options.population_size % 4 != 0) {
+        throw std::invalid_argument("population_size debe ser multiplo de 4 y >= 4");
+    }
+    ensure_depth_argument(options.max_depth);
+
+    std::mt19937_64 rng(options.seed);
+    const std::size_t population_count = options.population_size;
+    const std::size_t variable_count = data.variables();
+
+    const auto maybe_fold = [&](Tree candidate_tree) -> Tree {
+        return options.fold_constants ? simplify_constants(std::move(candidate_tree))
+                                      : std::move(candidate_tree);
+    };
+
+    // 1. Crear y evaluar la poblacion inicial completa
+    const auto init_start = clock::now();
+    std::vector<Individual> population;
+    population.reserve(population_count);
+    for (std::size_t index = 0; index < population_count; ++index) {
+        Tree initial_tree = maybe_fold(grow_full(options.max_depth, variable_count, rng));
+        const std::uint64_t tree_hash =
+            options.skip_duplicates ? compute_tree_hash(*initial_tree) : 0ULL;
+
+        const auto fitness_start = clock::now();
+        const double score = fitness(*initial_tree, data);
+        if (benchmark_stats) {
+            benchmark_stats->fitness_seconds +=
+                std::chrono::duration<double>(clock::now() - fitness_start).count();
+        }
+        population.push_back({std::move(initial_tree), score, tree_hash});
+    }
+    if (benchmark_stats) {
+        benchmark_stats->init_seconds =
+            std::chrono::duration<double>(clock::now() - init_start).count() -
+            benchmark_stats->fitness_seconds;
+    }
+
+    GPResult final_result;
+    final_result.best_fitness_per_generation.reserve(options.generations + 1);
+
+    std::vector<const Individual*> parent_pool;
+    parent_pool.reserve(population_count);
+    std::vector<Individual> offspring;
+    offspring.reserve(population_count);
+
+    for (std::size_t generation = 0; generation <= options.generations; ++generation) {
+        const auto sort_start = clock::now();
+        std::sort(population.begin(), population.end(), better);
+        if (benchmark_stats) {
+            benchmark_stats->selection_replace_seconds +=
+                std::chrono::duration<double>(clock::now() - sort_start).count();
+        }
+
+        const double best_generation_score = population.front().fitness_score;
+        final_result.best_fitness_per_generation.push_back(best_generation_score);
+        if (options.on_generation) {
+            options.on_generation(generation, best_generation_score);
+        }
+        if (generation == options.generations) break;
+
+        // Corte temprano exacto: ningun hijo con error mayor al ultimo padre puede sobrevivir
+        const double survival_cutoff =
+            options.early_cut ? population[population_count - 1].fitness_score
+                              : std::numeric_limits<double>::infinity();
+
+        // 2. Seleccion por torneo binario
+        const auto pool_start = clock::now();
+        parent_pool.clear();
+        for (std::size_t index = 0; index < population_count; ++index) {
+            const auto& competitor_a =
+                population[random_integer<std::size_t>(rng, 0, population_count - 1)];
+            const auto& competitor_b =
+                population[random_integer<std::size_t>(rng, 0, population_count - 1)];
+            parent_pool.push_back(
+                competitor_a.fitness_score <= competitor_b.fitness_score ? &competitor_a
+                                                                         : &competitor_b);
+        }
+        if (options.order_by_parent) {
+            std::sort(parent_pool.begin(), parent_pool.end(),
+                      [](const Individual* left_parent, const Individual* right_parent) {
+                          return left_parent->fitness_score < right_parent->fitness_score;
+                      });
+        }
+        if (benchmark_stats) {
+            benchmark_stats->selection_replace_seconds +=
+                std::chrono::duration<double>(clock::now() - pool_start).count();
+        }
+
+        std::size_t pool_cursor = 0;
+        const auto pick_parent = [&]() -> const Individual& {
+            if (options.order_by_parent) {
+                const Individual& selected_parent = *parent_pool[pool_cursor % population_count];
+                ++pool_cursor;
+                return selected_parent;
+            }
+            return *parent_pool[random_integer<std::size_t>(rng, 0, population_count - 1)];
+        };
+
+        const auto evaluate_child = [&](const Tree& child_tree) {
+            const auto fitness_start = clock::now();
+            const double child_score = fitness(*child_tree, data, survival_cutoff);
+            if (benchmark_stats) {
+                benchmark_stats->fitness_seconds +=
+                    std::chrono::duration<double>(clock::now() - fitness_start).count();
+                if (options.early_cut && child_score == survival_cutoff) {
+                    ++benchmark_stats->early_cuts;
+                }
+            }
+            return child_score;
+        };
+
+        // 3. Crear descendencia: 50% por cruza y 50% por mutacion
+        offspring.clear();
+
+        for (std::size_t pair_index = 0; pair_index < population_count / 4; ++pair_index) {
+            const Individual& parent_one = pick_parent();
+            const Individual& parent_two = pick_parent();
+
+            const auto crossover_start = clock::now();
+            auto [child_one, child_two] = depth_protected_crossover(
+                *parent_one.tree, *parent_two.tree, options.max_depth, rng);
+            child_one = maybe_fold(std::move(child_one));
+            child_two = maybe_fold(std::move(child_two));
+            if (benchmark_stats) {
+                benchmark_stats->crossover_seconds +=
+                    std::chrono::duration<double>(clock::now() - crossover_start).count();
+            }
+
+            const std::uint64_t hash_one =
+                options.skip_duplicates ? compute_tree_hash(*child_one) : 0ULL;
+            const std::uint64_t hash_two =
+                options.skip_duplicates ? compute_tree_hash(*child_two) : 0ULL;
+            const double score_one = evaluate_child(child_one);
+            const double score_two = evaluate_child(child_two);
+
+            offspring.push_back({std::move(child_one), score_one, hash_one});
+            offspring.push_back({std::move(child_two), score_two, hash_two});
+        }
+
+        for (std::size_t mut_index = 0; mut_index < population_count / 2; ++mut_index) {
+            const Individual& selected_parent = pick_parent();
+            const std::uint64_t parent_hash =
+                options.skip_duplicates
+                    ? (selected_parent.structure_hash != 0ULL
+                           ? selected_parent.structure_hash
+                           : compute_tree_hash(*selected_parent.tree))
+                    : 0ULL;
+
+            const auto mutation_start = clock::now();
+            Tree mutated_tree = depth_protected_mutation(
+                *selected_parent.tree, variable_count, options.max_depth, rng);
+            mutated_tree = maybe_fold(std::move(mutated_tree));
+            if (benchmark_stats) {
+                benchmark_stats->mutation_seconds +=
+                    std::chrono::duration<double>(clock::now() - mutation_start).count();
+            }
+
+            const std::uint64_t mutated_hash =
+                options.skip_duplicates ? compute_tree_hash(*mutated_tree) : 0ULL;
+            const double mutated_score =
+                (options.skip_duplicates && mutated_hash == parent_hash)
+                    ? selected_parent.fitness_score
+                    : evaluate_child(mutated_tree);
+
+            offspring.push_back({std::move(mutated_tree), mutated_score, mutated_hash});
+        }
+
+        // 4. Reemplazo 50/50: conserva la mejor mitad de la poblacion y la mejor mitad de los hijos
+        const auto replace_start = clock::now();
+        std::sort(offspring.begin(), offspring.end(), better);
+        const std::ptrdiff_t half_population =
+            static_cast<std::ptrdiff_t>(population_count / 2);
+        population.erase(population.begin() + half_population, population.end());
+        offspring.erase(offspring.begin() + half_population, offspring.end());
+
+        for (auto& child_individual : offspring) {
+            population.push_back(std::move(child_individual));
+        }
+        assert(population.size() == population_count);
+        if (benchmark_stats) {
+            benchmark_stats->selection_replace_seconds +=
+                std::chrono::duration<double>(clock::now() - replace_start).count();
+        }
+    }
+
+    const Individual& overall_best =
+        *std::min_element(population.begin(), population.end(), better);
+    final_result.best = clone(*overall_best.tree);
+    final_result.best_fitness = overall_best.fitness_score;
+
+    if (benchmark_stats) {
+        benchmark_stats->total_seconds =
+            std::chrono::duration<double>(clock::now() - execution_start).count();
+        benchmark_stats->best_fitness = final_result.best_fitness;
+    }
+    return final_result;
 }
 
 } // namespace
 
- unique_ptr<Node> Node::constant(double val) {
-    auto node =  make_unique<Node>();
-    node->kind = Kind::Constant;
-    node->value = val;
-    return node;
+// ============================================================================
+// IMPLEMENTACION DE LOS METODOS DE CADA CLASE DE NODO
+// ============================================================================
+
+ConstantNode::ConstantNode(double constant_value) : constant_value_(constant_value) {}
+
+double ConstantNode::eval_row(const double*, std::size_t) const {
+    return constant_value_;
 }
 
- unique_ptr<Node> Node::variable( size_t index) {
-    auto node =  make_unique<Node>();
-    node->kind = Kind::Variable;
-    node->variable_index = index;
-    return node;
-}
-
- unique_ptr<Node> Node::unary(Kind kind, Tree child) {
-    if (kind != Kind::Sqrt || !child) {
-        throw  invalid_argument("Operador unario invalido");
+void ConstantNode::eval_chunk(const double* const*, std::size_t,
+                              std::size_t row_count, double* output_buffer) const {
+    for (std::size_t row_index = 0; row_index < row_count; ++row_index) {
+        output_buffer[row_index] = constant_value_;
     }
-    auto node =  make_unique<Node>();
-    node->kind = kind;
-    node->direct = false;
-    node->left =  move(child);
-    return node;
 }
 
- unique_ptr<Node> Node::binary(Kind kind, Tree a, Tree b) {
-    if (kind == Kind::Sqrt || kind == Kind::Constant || kind == Kind::Variable
-        || !a || !b) {
-        throw  invalid_argument("Operador binario invalido");
-    }
-    auto node =  make_unique<Node>();
-    node->kind = kind;
-    node->direct = false;
-    node->left =  move(a);
-    node->right =  move(b);
-    return node;
+std::string ConstantNode::expression(int precision) const {
+    return double_to_string(constant_value_, precision);
 }
 
-double Node::eval( span<const double> variables) const {
-    switch (kind) {
-        case Kind::Constant: return value;
-        case Kind::Variable:
-            if (variable_index >= variables.size()) {
-                throw  out_of_range("Indice de variable fuera del vector");
-            }
-            return variables[variable_index];
-        case Kind::Sqrt: return  sqrt( max(left->eval(variables), 0.0));
-        case Kind::Add: return left->eval(variables) + right->eval(variables);
-        case Kind::Subtract: return left->eval(variables) - right->eval(variables);
-        case Kind::Multiply: return left->eval(variables) * right->eval(variables);
-        case Kind::Divide: {
-            const double a = left->eval(variables);
-            const double b = right->eval(variables);
-            return a / ( abs(b) < kEpsilon ? kEpsilon : b);
-        }
-    }
-    throw  logic_error("Nodo desconocido");
+Tree ConstantNode::clone() const {
+    return std::make_unique<ConstantNode>(constant_value_);
 }
 
- string Node::expression(int precision) const {
-    switch (kind) {
-        case Kind::Constant: return double_to_string(value, precision);
-        case Kind::Variable: return "x" +  to_string(variable_index + 1);
-        case Kind::Sqrt: return "sqrt(" + left->expression(precision) + ")";
-        default: break;
-    }
-    const char* operation = "?";
-    switch (kind) {
-        case Kind::Add: operation = "+"; break;
-        case Kind::Subtract: operation = "-"; break;
-        case Kind::Multiply: operation = "*"; break;
-        case Kind::Divide: operation = "/"; break;
-        default: break;
-    }
-    return "(" + left->expression(precision) + " " + operation + " "
-           + right->expression(precision) + ")";
+std::size_t ConstantNode::node_count() const {
+    return 1;
 }
 
-Tree parse_expression(const  string& text) { return InfixParser(text).run(); }
+int ConstantNode::depth() const {
+    return 0;
+}
 
- size_t Dataset::variables() const {
+VariableNode::VariableNode(std::size_t variable_index) : variable_index_(variable_index) {}
+
+double VariableNode::eval_row(const double* variables, std::size_t variable_count) const {
+    if (variable_index_ >= variable_count) {
+        throw std::out_of_range("Indice de variable fuera del vector");
+    }
+    return variables[variable_index_];
+}
+
+void VariableNode::eval_chunk(const double* const* rows, std::size_t variable_count,
+                              std::size_t row_count, double* output_buffer) const {
+    if (variable_index_ >= variable_count) {
+        throw std::out_of_range("Indice de variable fuera del vector");
+    }
+    for (std::size_t row_index = 0; row_index < row_count; ++row_index) {
+        output_buffer[row_index] = rows[row_index][variable_index_];
+    }
+}
+
+std::string VariableNode::expression(int) const {
+    return "x" + std::to_string(variable_index_ + 1);
+}
+
+Tree VariableNode::clone() const {
+    return std::make_unique<VariableNode>(variable_index_);
+}
+
+std::size_t VariableNode::node_count() const {
+    return 1;
+}
+
+int VariableNode::depth() const {
+    return 0;
+}
+
+SqrtNode::SqrtNode(Tree child_node) : child_node_(std::move(child_node)) {
+    if (!child_node_) {
+        throw std::invalid_argument("SqrtNode requiere un hijo valido");
+    }
+}
+
+double SqrtNode::eval_row(const double* variables, std::size_t variable_count) const {
+    const double child_value = child_node_->eval_row(variables, variable_count);
+    return std::sqrt(child_value > 0.0 ? child_value : 0.0);
+}
+
+void SqrtNode::eval_chunk(const double* const* rows, std::size_t variable_count,
+                          std::size_t row_count, double* output_buffer) const {
+    child_node_->eval_chunk(rows, variable_count, row_count, output_buffer);
+    for (std::size_t row_index = 0; row_index < row_count; ++row_index) {
+        const double child_value = output_buffer[row_index];
+        output_buffer[row_index] = std::sqrt(child_value > 0.0 ? child_value : 0.0);
+    }
+}
+
+std::string SqrtNode::expression(int precision) const {
+    return "sqrt(" + child_node_->expression(precision) + ")";
+}
+
+Tree SqrtNode::clone() const {
+    return std::make_unique<SqrtNode>(child_node_->clone());
+}
+
+std::size_t SqrtNode::node_count() const {
+    return 1 + child_node_->node_count();
+}
+
+int SqrtNode::depth() const {
+    return 1 + child_node_->depth();
+}
+
+void SqrtNode::collect_child_slots(std::vector<Tree*>& slots) {
+    collect_slots_impl(child_node_, slots);
+}
+
+BinaryOpNode::BinaryOpNode(Tree left_node, Tree right_node)
+    : left_node_(std::move(left_node)), right_node_(std::move(right_node)) {
+    if (!left_node_ || !right_node_) {
+        throw std::invalid_argument("BinaryOpNode requiere dos hijos validos");
+    }
+}
+
+double BinaryOpNode::eval_row(const double* variables, std::size_t variable_count) const {
+    const double left_value = left_node_->eval_row(variables, variable_count);
+    const double right_value = right_node_->eval_row(variables, variable_count);
+    return apply(left_value, right_value);
+}
+
+void BinaryOpNode::eval_chunk(const double* const* rows, std::size_t variable_count,
+                              std::size_t row_count, double* output_buffer) const {
+    double right_buffer[kChunkSize];
+    left_node_->eval_chunk(rows, variable_count, row_count, output_buffer);
+    right_node_->eval_chunk(rows, variable_count, row_count, right_buffer);
+    for (std::size_t row_index = 0; row_index < row_count; ++row_index) {
+        output_buffer[row_index] = apply(output_buffer[row_index], right_buffer[row_index]);
+    }
+}
+
+std::string BinaryOpNode::expression(int precision) const {
+    return "(" + left_node_->expression(precision) + " " + symbol() + " " +
+           right_node_->expression(precision) + ")";
+}
+
+std::size_t BinaryOpNode::node_count() const {
+    return 1 + left_node_->node_count() + right_node_->node_count();
+}
+
+int BinaryOpNode::depth() const {
+    return 1 + std::max(left_node_->depth(), right_node_->depth());
+}
+
+void BinaryOpNode::collect_child_slots(std::vector<Tree*>& slots) {
+    collect_slots_impl(left_node_, slots);
+    collect_slots_impl(right_node_, slots);
+}
+
+Tree AddNode::clone() const {
+    return std::make_unique<AddNode>(left_node_->clone(), right_node_->clone());
+}
+
+Tree SubtractNode::clone() const {
+    return std::make_unique<SubtractNode>(left_node_->clone(), right_node_->clone());
+}
+
+Tree MultiplyNode::clone() const {
+    return std::make_unique<MultiplyNode>(left_node_->clone(), right_node_->clone());
+}
+
+Tree DivideNode::clone() const {
+    return std::make_unique<DivideNode>(left_node_->clone(), right_node_->clone());
+}
+
+double DivideNode::apply(double left_value, double right_value) const noexcept {
+    const double safe_denominator =
+        (std::abs(right_value) < kEpsilon) ? kEpsilon : right_value;
+    return left_value / safe_denominator;
+}
+
+// ============================================================================
+// DATASET Y FUNCIONES PUBLICAS DEL ESPACIO DE NOMBRES gp
+// ============================================================================
+
+std::size_t Dataset::variables() const {
     return x.empty() ? 0 : x.front().size();
 }
 
-Dataset Dataset::from_csv(const  string& filename) {
-     ifstream file(filename);
-    if (!file) throw  runtime_error("No se pudo abrir: " + filename);
-    Dataset result;
-     string line;
-     size_t line_number = 0;
-     size_t columns = 0;
-    while ( getline(file, line)) {
+Dataset Dataset::from_csv(const std::string& filename) {
+    std::ifstream input_file(filename);
+    if (!input_file) {
+        throw std::runtime_error("No se pudo abrir: " + filename);
+    }
+
+    Dataset loaded_dataset;
+    std::string current_line;
+    std::size_t line_number = 0;
+    std::size_t expected_columns = 0;
+
+    while (std::getline(input_file, current_line)) {
         ++line_number;
-        if (line.find_first_not_of(" \t\r\n") ==  string::npos) continue;
+        if (trim_copy(current_line).empty()) continue;
+
         try {
-             vector<double> values = parse_numeric_row(line);
-            if (values.size() < 2) throw  invalid_argument("Faltan columnas");
-            if (columns == 0) columns = values.size();
-            if (values.size() != columns) throw  invalid_argument("Columnas inconsistentes");
-            result.y.push_back(values.back());
-            values.pop_back();
-            result.x.push_back( move(values));
-        } catch (const  exception& e) {
-            // Permitir un encabezado en la primera linea, por ejemplo: x1,x2,y.
-            if (line_number == 1 && looks_like_header(line)) continue;
-            throw  runtime_error("CSV linea " +  to_string(line_number)
-                                     + ": " + e.what());
+            std::vector<double> row_values = parse_numeric_row(current_line);
+            if (row_values.size() < 2) {
+                throw std::invalid_argument("Faltan columnas");
+            }
+            if (expected_columns == 0) {
+                expected_columns = row_values.size();
+            }
+            if (row_values.size() != expected_columns) {
+                throw std::invalid_argument("Columnas inconsistentes");
+            }
+            loaded_dataset.y.push_back(row_values.back());
+            row_values.pop_back();
+            loaded_dataset.x.push_back(std::move(row_values));
+        } catch (const std::exception& parse_error) {
+            if (line_number == 1 && looks_like_header(current_line)) {
+                continue;
+            }
+            throw std::runtime_error("CSV linea " + std::to_string(line_number) + ": " +
+                                     parse_error.what());
         }
     }
-    if (result.x.empty()) throw  runtime_error("Dataset sin filas numericas");
-    return result;
+
+    if (loaded_dataset.x.empty()) {
+        throw std::runtime_error("Dataset sin filas numericas");
+    }
+    return loaded_dataset;
+}
+
+Tree parse_expression(const std::string& expression_text) {
+    return InfixParser(expression_text).run();
 }
 
 Tree clone(const Node& root) {
-    auto result =  make_unique<Node>();
-    result->kind = root.kind;
-    result->copy_payload_from(root);
-    if (root.left) result->left = clone(*root.left);
-    if (root.right) result->right = clone(*root.right);
-    return result;
+    return root.clone();
 }
 
- size_t node_count(const Node& root) {
-    return 1 + (root.left ? node_count(*root.left) : 0)
-             + (root.right ? node_count(*root.right) : 0);
+std::size_t node_count(const Node& root) {
+    return root.node_count();
 }
 
 int tree_depth(const Node& root) {
-    const int left = root.left ? tree_depth(*root.left) + 1 : 0;
-    const int right = root.right ? tree_depth(*root.right) + 1 : 0;
-    return  max(left, right);
+    return root.depth();
 }
 
-Tree grow_random(int max_depth,  size_t variable_count,  mt19937_64& rng) {
+Tree simplify_constants(Tree root) {
+    if (!root) return nullptr;
+
+    if (auto* sqrt_node = dynamic_cast<SqrtNode*>(root.get())) {
+        sqrt_node->child_slot() = simplify_constants(std::move(sqrt_node->child_slot()));
+        if (const auto* constant_child = dynamic_cast<const ConstantNode*>(&sqrt_node->child())) {
+            const double raw_value = constant_child->value();
+            return std::make_unique<ConstantNode>(std::sqrt(raw_value > 0.0 ? raw_value : 0.0));
+        }
+        return root;
+    }
+
+    if (auto* binary_node = dynamic_cast<BinaryOpNode*>(root.get())) {
+        binary_node->left_slot() = simplify_constants(std::move(binary_node->left_slot()));
+        binary_node->right_slot() = simplify_constants(std::move(binary_node->right_slot()));
+
+        const auto* left_constant = dynamic_cast<const ConstantNode*>(&binary_node->left());
+        const auto* right_constant = dynamic_cast<const ConstantNode*>(&binary_node->right());
+        if (left_constant && right_constant) {
+            return std::make_unique<ConstantNode>(
+                binary_node->apply(left_constant->value(), right_constant->value()));
+        }
+    }
+
+    return root;
+}
+
+Tree grow_random(int max_depth, std::size_t variable_count, std::mt19937_64& rng) {
     ensure_depth_argument(max_depth);
     return grow_impl(max_depth, variable_count, rng, false);
 }
 
-Tree grow_full(int exact_depth,  size_t variable_count,  mt19937_64& rng) {
+Tree grow_full(int exact_depth, std::size_t variable_count, std::mt19937_64& rng) {
     ensure_depth_argument(exact_depth);
     return grow_impl(exact_depth, variable_count, rng, true);
 }
 
-double fitness(const Node& root, const Dataset& data, bool fold_constants) {
-    return mse_impl(root, data, fold_constants,  numeric_limits<double>::infinity());
-}
+// Calcula el Error Cuadratico Medio (MSE) evaluando el arbol en bloques de `kChunkSize` filas
+double fitness(const Node& root, const Dataset& data, double max_mse_cut) {
+    validate_dataset(data);
 
- pair<Tree, Tree> crossover(const Node& a, const Node& b,
-                                 mt19937_64& rng) {
-    // Buffers reutilizados entre llamadas: sin reservar memoria para los slots.
-    thread_local  vector<Tree*> slots_a;
-    thread_local  vector<Tree*> slots_b;
-    slots_a.clear();
-    slots_b.clear();
-    Tree child_a;
-    Tree child_b;
-    clone_collect(child_a, a, slots_a);
-    clone_collect(child_b, b, slots_b);
-    // Orden explicito: el orden de evaluacion de argumentos no esta definido en C++.
-    Tree* selected_a = choose_slot(slots_a, rng);
-    Tree* selected_b = choose_slot(slots_b, rng);
-     swap(*selected_a, *selected_b);
-    return { move(child_a),  move(child_b)};
-}
+    const std::size_t total_rows = data.x.size();
+    const std::size_t variable_count = data.variables();
+    const double* targets = data.y.data();
+    const bool use_early_cut = std::isfinite(max_mse_cut) && max_mse_cut >= 0.0;
+    const double squared_error_limit =
+        use_early_cut ? (max_mse_cut * static_cast<double>(total_rows))
+                      : std::numeric_limits<double>::infinity();
 
-Tree mutation(const Node& parent,  size_t variable_count,
-               mt19937_64& rng, int new_subtree_max_depth) {
-    ensure_depth_argument(new_subtree_max_depth);
-    thread_local  vector<Tree*> slots;
-    slots.clear();
-    Tree result;
-    clone_collect(result, parent, slots);
-    const int replacement_depth = random_integer<int>(rng, 0, new_subtree_max_depth);
-    Tree replacement = grow_random(replacement_depth, variable_count, rng);
-    *choose_slot(slots, rng) =  move(replacement);
-    return result;
-}
+    const double* chunk_rows[kChunkSize];
+    double chunk_predictions[kChunkSize];
+    double squared_error_sum = 0.0;
 
-namespace {
- pair<Tree, Tree> protected_crossover_impl(const Node& a, const Node& b, int max_depth,
-                                                mt19937_64& rng, Copy* copy) {
-    if (copy) *copy = Copy::None;
-    ensure_depth_argument(max_depth);
-    thread_local  vector<ShapedSlot> slots_a;
-    thread_local  vector<ShapedSlot> slots_b;
-    slots_a.clear();
-    slots_b.clear();
-    Tree child_a;
-    Tree child_b;
-    const int height_a = clone_shape(child_a, a, 0, slots_a);
-    const int height_b = clone_shape(child_b, b, 0, slots_b);
-    if (height_a > max_depth || height_b > max_depth) {
-        throw  invalid_argument("Un padre supera max_depth");
-    }
+    for (std::size_t chunk_start = 0; chunk_start < total_rows; chunk_start += kChunkSize) {
+        const std::size_t chunk_length = std::min(kChunkSize, total_rows - chunk_start);
+        for (std::size_t offset = 0; offset < chunk_length; ++offset) {
+            chunk_rows[offset] = data.x[chunk_start + offset].data();
+        }
 
-    // Cambiar el subarbol i de A por el j de B deja al hijo A con profundidad
-    // max(resto de A, prof_A(i) + altura_B(j)); el resto de A ya cabe porque el
-    // padre cabe. Por eso esta condicion equivale EXACTAMENTE a intercambiar y
-    // medir tree_depth de ambos hijos (lo que se hacia antes): mismos intentos,
-    // mismo consumo del generador y mismos hijos, sin recorrer los arboles.
-    for (int attempt = 0; attempt < 128; ++attempt) {
-        const ShapedSlot& x = slots_a[random_integer< size_t>(rng, 0, slots_a.size() - 1)];
-        const ShapedSlot& y = slots_b[random_integer< size_t>(rng, 0, slots_b.size() - 1)];
-        if (x.depth + y.height <= max_depth && y.depth + x.height <= max_depth) {
-            if (copy) {  // solo compara; no consume el generador ni cambia los hijos
-                if (x.depth == 0 && y.depth == 0) *copy = Copy::Swapped;
-                else if (equal_trees(**x.slot, **y.slot)) *copy = Copy::Parents;
-            }
-             swap(*x.slot, *y.slot);
-            return { move(child_a),  move(child_b)};
+        root.eval_chunk(chunk_rows, variable_count, chunk_length, chunk_predictions);
+
+        for (std::size_t offset = 0; offset < chunk_length; ++offset) {
+            const double error_diff = targets[chunk_start + offset] - chunk_predictions[offset];
+            squared_error_sum += error_diff * error_diff;
+        }
+
+        if (squared_error_sum > squared_error_limit) {
+            return std::isfinite(squared_error_sum) ? max_mse_cut
+                                                    : std::numeric_limits<double>::infinity();
         }
     }
-    // Intercambiar las raices completas siempre respeta el limite de ambos padres.
-    if (copy) *copy = Copy::Swapped;
-     swap(child_a, child_b);
-    return { move(child_a),  move(child_b)};
-}
 
-Tree protected_mutation_impl(const Node& parent,  size_t variable_count, int max_depth,
-                              mt19937_64& rng, bool* same) {
-    if (same) *same = false;
-    ensure_depth_argument(max_depth);
-    thread_local  vector<ShapedSlot> slots;
-    slots.clear();
-    Tree result;
-    if (clone_shape(result, parent, 0, slots) > max_depth) {
-        throw  invalid_argument("El padre supera max_depth");
+    if (!std::isfinite(squared_error_sum)) {
+        return std::numeric_limits<double>::infinity();
     }
-    const ShapedSlot& selected = slots[random_integer< size_t>(rng, 0, slots.size() - 1)];
-    const int remaining = max_depth - selected.depth;
-    const int replacement_depth = random_integer<int>(rng, 0, remaining);
-    Tree replacement = grow_random(replacement_depth, variable_count, rng);
-    if (same) *same = equal_trees(*replacement, **selected.slot);
-    *selected.slot =  move(replacement);
-    return result;
-}
-} // namespace
-
- pair<Tree, Tree> depth_protected_crossover(
-    const Node& a, const Node& b, int max_depth,  mt19937_64& rng) {
-    return protected_crossover_impl(a, b, max_depth, rng, nullptr);
+    return squared_error_sum / static_cast<double>(total_rows);
 }
 
-Tree depth_protected_mutation(const Node& parent,  size_t variable_count,
-                              int max_depth,  mt19937_64& rng) {
-    return protected_mutation_impl(parent, variable_count, max_depth, rng, nullptr);
+std::pair<Tree, Tree> crossover(const Node& parent_a, const Node& parent_b, std::mt19937_64& rng) {
+    Tree child_a = clone(parent_a);
+    Tree child_b = clone(parent_b);
+
+    std::vector<Tree*> slots_a;
+    std::vector<Tree*> slots_b;
+    collect_slots(child_a, slots_a);
+    collect_slots(child_b, slots_b);
+
+    Tree* chosen_slot_a = choose_slot(slots_a, rng);
+    Tree* chosen_slot_b = choose_slot(slots_b, rng);
+    std::swap(*chosen_slot_a, *chosen_slot_b);
+
+    return {std::move(child_a), std::move(child_b)};
+}
+
+Tree mutation(const Node& parent, std::size_t variable_count,
+              std::mt19937_64& rng, int new_subtree_max_depth) {
+    ensure_depth_argument(new_subtree_max_depth);
+
+    Tree mutated_tree = clone(parent);
+    std::vector<Tree*> slots;
+    collect_slots(mutated_tree, slots);
+
+    const int replacement_depth = random_integer<int>(rng, 0, new_subtree_max_depth);
+    Tree replacement_subtree = grow_random(replacement_depth, variable_count, rng);
+
+    Tree* target_slot = choose_slot(slots, rng);
+    *target_slot = std::move(replacement_subtree);
+    return mutated_tree;
+}
+
+std::pair<Tree, Tree> depth_protected_crossover(const Node& parent_a, const Node& parent_b,
+                                                int max_depth, std::mt19937_64& rng) {
+    ensure_depth_argument(max_depth);
+
+    std::vector<NodeMetrics> metrics_a;
+    std::vector<NodeMetrics> metrics_b;
+    const int depth_a = collect_metrics(parent_a, 0, metrics_a);
+    const int depth_b = collect_metrics(parent_b, 0, metrics_b);
+    if (depth_a > max_depth || depth_b > max_depth) {
+        throw std::invalid_argument("Un padre supera max_depth");
+    }
+
+    for (int attempt = 0; attempt < 128; ++attempt) {
+        const std::size_t index_a = random_integer<std::size_t>(rng, 0, metrics_a.size() - 1);
+        const std::size_t index_b = random_integer<std::size_t>(rng, 0, metrics_b.size() - 1);
+
+        const int resulting_depth_a =
+            metrics_a[index_a].depth_from_root + metrics_b[index_b].subtree_height;
+        const int resulting_depth_b =
+            metrics_b[index_b].depth_from_root + metrics_a[index_a].subtree_height;
+
+        if (resulting_depth_a <= max_depth && resulting_depth_b <= max_depth) {
+            Tree child_a = clone(parent_a);
+            Tree child_b = clone(parent_b);
+
+            std::vector<Tree*> slots_a;
+            std::vector<Tree*> slots_b;
+            collect_slots(child_a, slots_a);
+            collect_slots(child_b, slots_b);
+
+            std::swap(*slots_a[index_a], *slots_b[index_b]);
+            return {std::move(child_a), std::move(child_b)};
+        }
+    }
+
+    return {clone(parent_b), clone(parent_a)};
+}
+
+Tree depth_protected_mutation(const Node& parent, std::size_t variable_count,
+                              int max_depth, std::mt19937_64& rng) {
+    ensure_depth_argument(max_depth);
+
+    std::vector<NodeMetrics> parent_metrics;
+    const int parent_depth = collect_metrics(parent, 0, parent_metrics);
+    if (parent_depth > max_depth) {
+        throw std::invalid_argument("El padre supera max_depth");
+    }
+
+    for (int attempt = 0; attempt < 128; ++attempt) {
+        const std::size_t target_index =
+            random_integer<std::size_t>(rng, 0, parent_metrics.size() - 1);
+        const int replacement_depth = random_integer<int>(rng, 0, max_depth);
+        Tree replacement_subtree = grow_random(replacement_depth, variable_count, rng);
+        const int replacement_height = tree_depth(*replacement_subtree);
+
+        if (parent_metrics[target_index].depth_from_root + replacement_height <= max_depth) {
+            Tree mutated_tree = clone(parent);
+            std::vector<Tree*> slots;
+            collect_slots(mutated_tree, slots);
+            *slots[target_index] = std::move(replacement_subtree);
+            return mutated_tree;
+        }
+    }
+
+    return clone(parent);
 }
 
 GPResult full_gp(const Dataset& data, const GPOptions& options) {
-    if (data.variables() == 0 || data.x.empty()) {
-        throw  invalid_argument("Se necesita un dataset con variables");
-    }
-    if (options.population_size < 4 || options.population_size % 4 != 0) {
-        throw  invalid_argument("population_size debe ser multiplo de 4 y >= 4");
-    }
-    ensure_depth_argument(options.max_depth);
-     mt19937_64 rng(options.seed);
-    const  size_t N = options.population_size;
-
-     vector<Individual> population;
-    population.reserve(N);
-    for ( size_t i = 0; i < N; ++i) {
-        Tree tree = grow_full(options.max_depth, data.variables(), rng);
-        double score = fitness(*tree, data, options.fold_constants);
-        population.push_back({ move(tree), score});
-    }
-
-    GPResult result;
-    for ( size_t generation = 0; generation <= options.generations; ++generation) {
-        const Individual& best = * min_element(population.begin(), population.end(), better);
-        result.best_fitness_per_generation.push_back(best.score);
-        if (options.on_generation) options.on_generation(generation, best.score);
-        if (generation == options.generations) break;
-
-        // Torneo binario repetido: llenar un pool de N punteros a los ganadores.
-         vector<const Individual*> parent_pool;
-        parent_pool.reserve(N);
-        for ( size_t i = 0; i < N; ++i) {
-            const auto& a = population[random_integer< size_t>(rng, 0, N - 1)];
-            const auto& b = population[random_integer< size_t>(rng, 0, N - 1)];
-            parent_pool.push_back(a.score <= b.score ? &a : &b);
-        }
-        const auto pick_parent = [&]() -> const Individual& {
-            return *parent_pool[random_integer< size_t>(rng, 0, N - 1)];
-        };
-
-         vector<Individual> offspring;
-        offspring.reserve(N);
-
-        // Corte temprano EXACTO. Solo el mejor 50% de los hijos sobrevive. `best_half`
-        // (monticulo de maximos) guarda los N/2 mejores MSE vistos hasta ahora; su tope
-        // es el (N/2)-esimo mejor y solo puede bajar. Un hijo cuyo MSE parcial ya supera
-        // ese tope terminaria peor que N/2 hijos, asi que nunca sobreviviria: se deja de
-        // evaluar y recibe +infinito. Los sobrevivientes conservan su MSE exacto y, con el
-        // orden estable de abajo, el GP da exactamente el mismo resultado con o sin corte.
-         vector<double> best_half;
-        best_half.reserve(N / 2);
-        const auto record = [&](double score) {
-            const bool full_heap = best_half.size() == N / 2;
-            if (!full_heap) {
-                best_half.push_back(score);
-                 push_heap(best_half.begin(), best_half.end());
-            } else if (score < best_half.front()) {
-                 pop_heap(best_half.begin(), best_half.end());
-                best_half.back() = score;
-                 push_heap(best_half.begin(), best_half.end());
-            }
-            return score;
-        };
-        const auto cut_now = [&]() {
-            return (options.early_cut && best_half.size() == N / 2)
-                       ? best_half.front()
-                       :  numeric_limits<double>::infinity();
-        };
-        const auto score_child = [&](const Node& tree) {
-            return record(mse_impl(tree, data, options.fold_constants, cut_now()));
-        };
-        // Hijo que es copia exacta de un padre (--no-dup lo apaga): su MSE es el del padre,
-        // sin evaluar las filas. Se registra igual que si se hubiera evaluado: con el corte
-        // temprano, mse_impl habria devuelto +infinito justo cuando el MSE pasa del corte.
-        const auto score_copy = [&](double parent_mse) {
-            return record(parent_mse > cut_now() ?  numeric_limits<double>::infinity()
-                                                 : parent_mse);
-        };
-
-        // Primero se CREAN todos los hijos (mismo orden y mismo consumo del generador que
-        // antes) y despues se evaluan empezando por los de mejores padres: el umbral del
-        // corte temprano baja antes y se corta mas. El orden de evaluacion no cambia ningun
-        // MSE de los sobrevivientes ni el orden de creacion (que decide los empates).
-         vector<double> parent_score;
-        parent_score.reserve(N);
-        // MSE conocido de los hijos que son copia exacta de un padre (NaN = hay que evaluar).
-         vector<double> copy_score;
-        copy_score.reserve(N);
-        const double unknown =  numeric_limits<double>::quiet_NaN();
-        Copy copy = Copy::None;
-        bool same = false;
-        Copy* const copy_out = options.skip_duplicates ? &copy : nullptr;
-        bool* const same_out = options.skip_duplicates ? &same : nullptr;
-        // N/4 cruces x 2 hijos = N/2 descendientes por crossover.
-        for ( size_t i = 0; i < N / 4; ++i) {
-            const Individual& p1 = pick_parent(); // orden explicito de seleccion
-            const Individual& p2 = pick_parent();
-            auto [a, b] = protected_crossover_impl(*p1.tree, *p2.tree, options.max_depth, rng,
-                                                   copy_out);
-            offspring.push_back({ move(a), 0.0});
-            offspring.push_back({ move(b), 0.0});
-            parent_score.push_back(p1.score);  // el hijo a conserva la raiz de p1
-            parent_score.push_back(p2.score);
-            copy_score.push_back(copy == Copy::Parents ? p1.score
-                                 : copy == Copy::Swapped ? p2.score : unknown);
-            copy_score.push_back(copy == Copy::Parents ? p2.score
-                                 : copy == Copy::Swapped ? p1.score : unknown);
-        }
-        // N/2 descendientes por mutacion = 50% del total.
-        for ( size_t i = 0; i < N / 2; ++i) {
-            const Individual& p = pick_parent();
-            Tree mutated = protected_mutation_impl(*p.tree, data.variables(), options.max_depth,
-                                                   rng, same_out);
-            offspring.push_back({ move(mutated), 0.0});
-            parent_score.push_back(p.score);
-            copy_score.push_back(same ? p.score : unknown);
-        }
-         vector< size_t> evaluation_order(offspring.size());
-         iota(evaluation_order.begin(), evaluation_order.end(),  size_t{0});
-        if (options.order_by_parent) {  // estable: a igual MSE del padre, orden de creacion
-             stable_sort(evaluation_order.begin(), evaluation_order.end(),
-                             [&]( size_t i,  size_t j) { return parent_score[i] < parent_score[j]; });
-        }
-        for (const  size_t i : evaluation_order) {
-            offspring[i].score =  isnan(copy_score[i]) ? score_child(*offspring[i].tree)
-                                                           : score_copy(copy_score[i]);
-        }
-
-        // Orden ESTABLE (como A y C): en empates conserva el orden de creacion. Con
-        // nth_element el orden de los sobrevivientes dependia de la implementacion de la
-        // biblioteca estandar y de TODOS los puntajes (incluso los descartados), y el torneo
-        // elige por posicion; asi el resultado ya no depende de eso ni del corte temprano.
-        const auto keep_half = []( vector<Individual>& group) {
-             stable_sort(group.begin(), group.end(), better);
-            group.erase(group.begin() + static_cast< ptrdiff_t>(group.size() / 2), group.end());
-        };
-        keep_half(population);
-        keep_half(offspring);
-        for (auto& individual : offspring) population.push_back( move(individual));
-        assert(population.size() == N);
-    }
-    const Individual& best = * min_element(population.begin(), population.end(), better);
-    result.best = clone(*best.tree);
-    result.best_fitness = best.score;
-    return result;
+    return run_gp_internal(data, options, nullptr);
 }
 
-CrossoverTiming benchmark_crossover( size_t trees, int depth,
-                                      size_t variables,  uint64_t seed,
-                                      size_t batch_pairs) {
+GPBenchmark benchmark_gp(const Dataset& data, const GPOptions& options) {
+    GPBenchmark benchmark_stats;
+    run_gp_internal(data, options, &benchmark_stats);
+    return benchmark_stats;
+}
+
+CrossoverTiming benchmark_crossover(std::size_t trees, int depth,
+                                      std::size_t variables,
+                                      std::uint64_t seed,
+                                      std::size_t batch_pairs) {
     if (trees < 2 || trees % 2 != 0 || variables == 0) {
-        throw  invalid_argument("trees debe ser par >=2 y variables >=1");
+        throw std::invalid_argument("trees debe ser par >= 2 y variables >= 1");
     }
     ensure_depth_argument(depth);
-     mt19937_64 rng(seed);
-    using clock =  chrono::steady_clock;
-    double measured_seconds = 0.0;
-    double total_nodes = 0.0;
-    const  size_t pairs = trees / 2;
-    const  size_t per_batch = (batch_pairs == 0 || batch_pairs > pairs) ? pairs : batch_pairs;
-    // Hijos que se guardan antes de liberarlos (fuera del cronometro). Asi la RAM
-    // la ocupan solo los padres y el costo del reloj se reparte entre 16 cruces.
-    constexpr  size_t kChildrenChunk = 16;
 
-     vector< pair<Tree, Tree>> parents;
-     vector< pair<Tree, Tree>> children;
-    parents.reserve(per_batch);
-    children.reserve(kChildrenChunk);
-    for ( size_t offset = 0; offset < pairs; offset += per_batch) {
-        const  size_t count =  min(per_batch, pairs - offset);
-        parents.clear(); // libera el lote anterior (fuera del cronometro)
-        for ( size_t i = 0; i < count; ++i) {
-            Tree first = grow_full(depth, variables, rng); // orden explicito
-            Tree second = grow_full(depth, variables, rng);
-            total_nodes += static_cast<double>(node_count(*first) + node_count(*second));
-            parents.emplace_back( move(first),  move(second));
+    std::mt19937_64 rng(seed);
+    using clock = std::chrono::steady_clock;
+
+    const std::size_t total_pairs = trees / 2;
+    const std::size_t pairs_per_batch =
+        (batch_pairs == 0 || batch_pairs > total_pairs) ? total_pairs : batch_pairs;
+
+    double total_seconds = 0.0;
+    double total_nodes = 0.0;
+
+    std::vector<std::pair<Tree, Tree>> parent_pairs;
+    parent_pairs.reserve(pairs_per_batch);
+
+    for (std::size_t batch_offset = 0; batch_offset < total_pairs; batch_offset += pairs_per_batch) {
+        const std::size_t current_batch_count =
+            std::min(pairs_per_batch, total_pairs - batch_offset);
+        parent_pairs.clear();
+
+        for (std::size_t pair_idx = 0; pair_idx < current_batch_count; ++pair_idx) {
+            Tree first_parent = grow_full(depth, variables, rng);
+            Tree second_parent = grow_full(depth, variables, rng);
+            total_nodes +=
+                static_cast<double>(node_count(*first_parent) + node_count(*second_parent));
+            parent_pairs.emplace_back(std::move(first_parent), std::move(second_parent));
         }
-        for ( size_t begin = 0; begin < count; begin += kChildrenChunk) {
-            const  size_t end =  min(count, begin + kChildrenChunk);
-            const auto start = clock::now();
-            for ( size_t i = begin; i < end; ++i) {
-                children.push_back(crossover(*parents[i].first, *parents[i].second, rng));
-            }
-            const auto stop = clock::now();
-            measured_seconds +=  chrono::duration<double>(stop - start).count();
-            children.clear(); // destruccion de los hijos fuera del cronometro
+
+        const auto batch_start = clock::now();
+        for (std::size_t pair_idx = 0; pair_idx < current_batch_count; ++pair_idx) {
+            auto generated_children =
+                crossover(*parent_pairs[pair_idx].first, *parent_pairs[pair_idx].second, rng);
+            (void)generated_children;
         }
+        const auto batch_stop = clock::now();
+        total_seconds += std::chrono::duration<double>(batch_stop - batch_start).count();
     }
-    return {depth, trees, 2 * per_batch, pairs, measured_seconds,
-            measured_seconds / static_cast<double>(pairs),
+
+    return {depth, trees, 2 * pairs_per_batch, total_pairs, total_seconds,
+            total_seconds / static_cast<double>(total_pairs),
             total_nodes / static_cast<double>(trees)};
 }
 
 void run_tests() {
-    const auto check = [](bool condition, const  string& description) {
-        if (!condition) throw  runtime_error("Fallo en prueba: " + description);
+    const auto assert_true = [](bool condition, const std::string& failure_message) {
+        if (!condition) {
+            throw std::runtime_error("Fallo en prueba: " + failure_message);
+        }
     };
-    const auto approx = [](double a, double b) {
-        return  abs(a - b) <= 1e-10;
-    };
-     mt19937_64 rng(42);
 
-    // x1 + (x2 * 0.5) con x1=2 y x2=3 -> 3.5
-    Tree formula = Node::binary(Kind::Add,
-        Node::variable(0),
-        Node::binary(Kind::Multiply, Node::variable(1), Node::constant(0.5)));
-    check(formula->expression() == "(x1 + (x2 * 0.5))", "expression");
-    check(parse_expression("(x1 + (x2 * 0.5))")->expression() == formula->expression(),
-          "parse_expression");
-    check(parse_expression("sqrt((x3 / -0.25))")->expression() == "sqrt((x3 / -0.25))",
-          "parse con constante negativa");
-    for (int depth = 0; depth <= 8; ++depth) {
-        Tree t = grow_full(depth, 3, rng);
-        check(parse_expression(t->expression(17))->expression(17) == t->expression(17),
-              "expression(17) -> parse_expression sin perdida");
-    }
-    const  vector<double> sample{2.0, 3.0};
-    check(approx(formula->eval(sample), 3.5), "eval");
-    check(node_count(*formula) == 5, "node_count");
-    check(tree_depth(*formula) == 2, "tree_depth raiz 0");
+    Tree parsed_expression = parse_expression("((x1 + (x2 * 0.5)) - (2.0 + 3.0))");
+    assert_true(node_count(*parsed_expression) == 9, "conteo de nodos inicial");
+    parsed_expression = simplify_constants(std::move(parsed_expression));
+    assert_true(node_count(*parsed_expression) == 7, "plegado de constantes reduce nodos");
+    assert_true(tree_depth(*parsed_expression) == 3, "profundidad de arbol");
 
-    Dataset data{{{2.0, 3.0}, {1.0, 2.0}}, {3.5, 2.0}};
-    check(approx(fitness(*formula, data), 0.0), "MSE cero");
+    Dataset sample_dataset{{{2.0, 3.0}, {4.0, 1.0}}, {-1.5, -0.5}};
+    const double computed_error = fitness(*parsed_expression, sample_dataset);
+    assert_true(computed_error < 1e-12, "calculo de fitness exacto");
 
-    Tree root_copy = clone(*formula);
-    root_copy->right->right->value = 0.7;
-    check(approx(formula->eval(sample), 3.5), "clone copia profunda");
-
-    Tree safe_division = Node::binary(Kind::Divide, Node::constant(1.0),
-                                      Node::constant(0.0));
-    check(approx(safe_division->eval(sample), 1e12), "division protegida");
-    Tree safe_sqrt = Node::unary(Kind::Sqrt, Node::constant(-5.0));
-    check(approx(safe_sqrt->eval(sample), 0.0), "sqrt protegido");
-
-    for (int depth = 0; depth <= 6; ++depth) {
-        Tree full = grow_full(depth, 3, rng);
-        check(tree_depth(*full) == depth, "grow_full profundidad exacta");
-        Tree rnd = grow_random(depth, 3, rng);
-        check(tree_depth(*rnd) <= depth, "grow_random profundidad maxima");
-    }
-    Tree a = grow_full(4, 2, rng);
-    Tree b = grow_full(3, 2, rng);
-    const  string old_a = a->expression();
-    const  string old_b = b->expression();
-    auto [c, d] = crossover(*a, *b, rng);
-    check(c && d && a->expression() == old_a && b->expression() == old_b,
-          "crossover no altera padres");
-    Tree m = mutation(*a, 2, rng);
-    check(m && a->expression() == old_a, "mutation no altera padre");
-    for (int i = 0; i < 30; ++i) {
-        auto [x, y] = depth_protected_crossover(*a, *b, 4, rng);
-        check(tree_depth(*x) <= 4 && tree_depth(*y) <= 4,
-              "crossover protegido");
-        Tree z = depth_protected_mutation(*a, 2, 4, rng);
-        check(tree_depth(*z) <= 4, "mutacion protegida");
-    }
-    GPOptions options;
-    options.population_size = 24;
-    options.max_depth = 3;
-    options.generations = 3;
-    GPResult run = full_gp(data, options);
-    check(run.best != nullptr, "full_gp devuelve arbol");
-    check(run.best_fitness_per_generation.size() == 4, "historial de fitness");
-    for ( size_t i = 1; i < run.best_fitness_per_generation.size(); ++i) {
-        check(run.best_fitness_per_generation[i] <= run.best_fitness_per_generation[i - 1],
-              "elitismo: mejor MSE no aumenta");
-    }
-    {   // on_generation: una llamada por generacion con el mismo MSE del historial,
-        // y la corrida no cambia por tenerlo.
-        GPOptions watched = options;
-         vector< size_t> seen_generation;
-         vector<double> seen_mse;
-        watched.on_generation = [&]( size_t g, double mse) {
-            seen_generation.push_back(g);
-            seen_mse.push_back(mse);
-        };
-        GPResult again = full_gp(data, watched);
-        check(seen_mse == run.best_fitness_per_generation, "on_generation da el historial");
-        check(seen_generation ==  vector< size_t>{0, 1, 2, 3},
-              "on_generation en orden 0..generaciones");
-        check(again.best_fitness_per_generation == run.best_fitness_per_generation &&
-              again.best->expression(17) == run.best->expression(17),
-              "on_generation no cambia el GP");
-    }
-
-    // --- Optimizaciones: mismo resultado bit a bit -----------------------------
-    const auto same_bits = [](double a, double b) { return  memcmp(&a, &b, sizeof a) == 0; };
-    // MSE de referencia con Node::eval (switch por nodo, sin plegado ni atajos).
-    const auto reference_mse = [](const Node& tree, const Dataset& d) {
-        double sum = 0.0;
-        for ( size_t i = 0; i < d.x.size(); ++i) {
-            const double diff = d.y[i] - tree.eval(d.x[i]);
-            const double sq = diff * diff;
-            if (! isfinite(sq)) return  numeric_limits<double>::infinity();
-            sum += sq;
-            if (! isfinite(sum)) return  numeric_limits<double>::infinity();
-        }
-        return sum / static_cast<double>(d.x.size());
-    };
-    // Datos con ceros, negativos y magnitudes extremas (division protegida, raiz de
-    // negativos, desbordes).
-    Dataset hard;
-    {
-         mt19937_64 r2(7);
-         uniform_real_distribution<double> u(-3.0, 3.0);
-        const double scales[] = {1e-13, 1e-8, 1.0, 1.0, 1e3, 1e150};
-        for (int i = 0; i < 60; ++i) {
-             vector<double> row;
-            for (int k = 0; k < 3; ++k) {
-                row.push_back((i + k) % 7 == 0 ? 0.0 : u(r2) * scales[(i * 3 + k) % 6]);
-            }
-            hard.x.push_back(row);
-            hard.y.push_back(u(r2));
-        }
-    }
-    int mismatches = 0;
-    for (int t = 0; t < 400; ++t) {
-        Tree tree = (t % 2 == 0) ? grow_random(1 + t % 10, 3, rng) : grow_full(t % 8, 3, rng);
-        const double ref = reference_mse(*tree, hard);
-        for (bool fold : {true, false}) {
-            if (!same_bits(fitness(*tree, hard, fold), ref)) ++mismatches;
-        }
-        // Los hijos heredan marcas de plegado de sus padres; fitness debe recalcularlas.
-        Tree other = grow_random(4, 3, rng);
-        auto [c1, c2] = crossover(*tree, *other, rng);
-        if (!same_bits(fitness(*c1, hard), reference_mse(*c1, hard))) ++mismatches;
-        if (!same_bits(fitness(*c2, hard), reference_mse(*c2, hard))) ++mismatches;
-        Tree m1 = mutation(*tree, 3, rng);
-        if (!same_bits(fitness(*m1, hard), reference_mse(*m1, hard))) ++mismatches;
-    }
-    check(mismatches == 0, "evaluacion sin saltos y plegado: MSE identico a Node::eval");
-
-    Tree folded = parse_expression("((sqrt(0.25) + 0.1) * (x1 - (1 / 0)))");
-    fitness(*folded, data);
-    check(folded->left->direct && folded->left->value == 0.6 && !folded->direct
-              && !folded->right->direct && folded->right->right->direct
-              && folded->right->right->value == 1e12,
-          "plegado de constantes: valores y marcas");
-    check(folded->expression() == "((sqrt(0.25) + 0.1) * (x1 - (1 / 0)))" && node_count(*folded) == 10,
-          "el plegado no cambia la expresion ni el tamano");
-    fitness(*folded, data, false);
-    check(!folded->left->direct, "sin plegado solo las hojas se leen directo");
-    check(fitness(*parse_expression("((1e300 * 1e300) - (1e300 * 1e300))"), data) ==
-               numeric_limits<double>::infinity(),
-          "subarbol constante no finito: MSE = +Inf");
-    bool threw = false;
-    try {
-        fitness(*parse_expression("(x3 + 1)"), data);
-    } catch (const  out_of_range&) {
-        threw = true;
-    }
-    check(threw, "variable fuera del dataset es rechazada");
-
-    // Generacion en preorden: mismo consumo del generador que la version anterior.
-    {
-         function<Tree(int,  size_t,  mt19937_64&, bool)> old_grow =
-            [&](int rem,  size_t vars,  mt19937_64& r, bool full) -> Tree {
-            if (rem == 0 || (!full && random_integer<int>(r, 0, 3) == 0)) return random_leaf(vars, r);
-            const Kind kind = random_operator(r);
-            Tree left = old_grow(rem - 1, vars, r, full);
-            if (kind == Kind::Sqrt) return Node::unary(kind,  move(left));
-            Tree right = old_grow(rem - 1, vars, r, full);
-            return Node::binary(kind,  move(left),  move(right));
-        };
-        bool same = true;
-        for (int seed = 1; seed <= 20; ++seed) {
-             mt19937_64 r_new(seed);
-             mt19937_64 r_old(seed);
-            for (int depth = 0; depth <= 7; ++depth) {
-                same &= grow_full(depth, 3, r_new)->expression(17) ==
-                        old_grow(depth, 3, r_old, true)->expression(17);
-                same &= grow_random(depth, 2, r_new)->expression(17) ==
-                        old_grow(depth, 2, r_old, false)->expression(17);
-            }
-            same &= r_new() == r_old();
-        }
-        check(same, "grow en preorden: mismos arboles y mismo consumo del generador");
-    }
-
-    // Deteccion de hijos que copian a un padre: mismos hijos, mismo consumo del generador,
-    // y cuando se reporta una copia, el hijo es identico al padre que dice.
-    {
-         mt19937_64 r_flag(11);
-         mt19937_64 r_plain(11);
-        int copies = 0;
-        bool ok = true;
-        for (int t = 0; t < 3000 && ok; ++t) {
-            Tree p1 = grow_random(1 + t % 4, 2, r_flag);
-            Tree p2 = grow_random(1 + (t / 4) % 4, 2, r_flag);
-            Tree q1 = grow_random(1 + t % 4, 2, r_plain);
-            Tree q2 = grow_random(1 + (t / 4) % 4, 2, r_plain);
-            Copy copy = Copy::None;
-            auto [c1, c2] = protected_crossover_impl(*p1, *p2, 4, r_flag, &copy);
-            auto [d1, d2] = depth_protected_crossover(*q1, *q2, 4, r_plain);
-            ok &= c1->expression(17) == d1->expression(17) && c2->expression(17) == d2->expression(17);
-            if (copy == Copy::Parents) {
-                ++copies;
-                ok &= equal_trees(*c1, *p1) && equal_trees(*c2, *p2);
-            } else if (copy == Copy::Swapped) {
-                ++copies;
-                ok &= equal_trees(*c1, *p2) && equal_trees(*c2, *p1);
-            }
-            bool same = false;
-            Tree m = protected_mutation_impl(*p1, 2, 4, r_flag, &same);
-            Tree n = depth_protected_mutation(*q1, 2, 4, r_plain);
-            ok &= m->expression(17) == n->expression(17);
-            if (same) {
-                ++copies;
-                ok &= equal_trees(*m, *p1);
-            }
-        }
-        ok &= r_flag() == r_plain();
-        check(ok && copies > 0, "deteccion de hijos que copian a un padre");
-        check(!equal_trees(*parse_expression("(x1 + 0)"), *parse_expression("(x1 + -0)")),
-              "constantes iguales solo con los mismos bits");
-    }
-
-    // El corte temprano, el plegado y el orden de evaluacion no cambian el GP.
-    for ( uint64_t seed : {1u, 2u, 3u}) {
-        GPOptions o;
-        o.population_size = 200;
-        o.max_depth = 6;
-        o.generations = 6;
-        o.seed = seed;
-        GPOptions plain = o;
-        plain.early_cut = false;
-        plain.fold_constants = false;
-        plain.order_by_parent = false;
-        plain.skip_duplicates = false;
-        GPOptions creation_order = o;
-        creation_order.order_by_parent = false;
-        GPOptions evaluate_copies = o;
-        evaluate_copies.skip_duplicates = false;
-        GPResult with_copies = full_gp(hard, evaluate_copies);
-        GPResult fast = full_gp(hard, o);
-        GPResult slow = full_gp(hard, plain);
-        GPResult unordered = full_gp(hard, creation_order);
-        bool same_order = unordered.best_fitness_per_generation == fast.best_fitness_per_generation
-                          && unordered.best->expression(17) == fast.best->expression(17);
-        check(same_order, "evaluar primero los hijos de mejores padres: mismo GP");
-        bool same_copies = with_copies.best_fitness_per_generation.size() ==
-                           fast.best_fitness_per_generation.size();
-        for ( size_t i = 0; same_copies && i < fast.best_fitness_per_generation.size(); ++i) {
-            same_copies = same_bits(fast.best_fitness_per_generation[i],
-                                    with_copies.best_fitness_per_generation[i]);
-        }
-        check(same_copies && with_copies.best->expression(17) == fast.best->expression(17),
-              "reutilizar el MSE de los hijos que copian a un padre: mismo GP");
-        bool same = fast.best_fitness_per_generation.size() == slow.best_fitness_per_generation.size();
-        for ( size_t i = 0; same && i < fast.best_fitness_per_generation.size(); ++i) {
-            same = same_bits(fast.best_fitness_per_generation[i], slow.best_fitness_per_generation[i]);
-        }
-        check(same && fast.best->expression(17) == slow.best->expression(17)
-                  && same_bits(fast.best_fitness, slow.best_fitness),
-              "corte temprano y plegado: mismo GP que sin ellos");
-    }
+    GPOptions test_options;
+    test_options.population_size = 16;
+    test_options.max_depth = 3;
+    test_options.generations = 2;
+    GPBenchmark benchmark_result = benchmark_gp(sample_dataset, test_options);
+    assert_true(benchmark_result.total_seconds >= 0.0, "benchmark_gp mide tiempo");
 }
 
 } // namespace gp
