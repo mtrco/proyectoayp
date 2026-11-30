@@ -139,10 +139,10 @@ public:
     int profundidad() const override;
 
 private:
-    std::size_t indice_col_ = 0; // Indice de la variable en la fila de entrada
+    std::size_t indice_col_ = 0; // Indice de la variable en la fila de entrada (ejemplo para x_1 es 0)
 };
 
-// Nodo unitario que calcula la Raiz cuadrada
+// Nodo de un solo hijo que calcula la Raiz cuadrada (un tipo de NodeInternal)
 class RaizCNodo final : public Nodo {
 public:
     // Construye un nodo RaizC tomando posesion del subarbol `hijos_Nodo`
@@ -160,8 +160,7 @@ public:
     // Evalua el hijo para una fila y calcula su raiz cuadrada
     double eval_fila(const double* variables, std::size_t variable_count) const final override;
 
-// Evalua el hijo por bloque (chunk) y aplica raiz cuadrada protegida a cada elemento
-
+	// Evalua el hijo por bloque (chunk) y aplica raiz cuadrada protegida a cada elemento
     void eval_chunk(const double* const* filas, std::size_t variable_count, std::size_t num_fila, double* buffer_salida) const final override;
 
     // Devuelve el texto "RaizC(<expresion_del_hijo>)"
@@ -183,10 +182,10 @@ private:
     Arbol hijos_Nodo_; // Subarbol argumento de la RaizC cuadrada
 };
 
-// Clase base intermedia para operadores matematicos con dos hijos (izquierdo y derecho)
+// NodeInternal, Clase base intermedia para operadores matematicos con dos hijos (izquierdo y derecho)
 class OpBinariaNodo : public Nodo {
 public:
-    // Construye un nodo binario tomando posesion de `Nodo_izq` y `Nodo_der`
+    // Construye un nodo binario tomando posesion de 'Nodo_izq' y 'Nodo_der'
     OpBinariaNodo(Arbol Nodo_izq, Arbol Nodo_der);
 
     // Accesos de lectura y escritura a los subarboles izquierdo y derecho
@@ -217,7 +216,7 @@ public:
     std::string expresion(int precision = 8) const override;
 
 protected:
-    // Devuelve el caracter del operador ('+', '-', '*', '/') para formatear la expresion
+    // Devuelve el caracter del operador ('+', '-', '*', '/') para darle forma a la expresion
     virtual char symbol() const noexcept = 0;
 
     Arbol Nodo_izq_;  // Subarbol operando izquierdo
@@ -227,11 +226,11 @@ protected:
 // Nodo concreto de suma: (izquierda + derecha)
 class SumaNodo final : public OpBinariaNodo {
 public:
-    using OpBinariaNodo::OpBinariaNodo;
+    using OpBinariaNodo::OpBinariaNodo; //usa herencia de la base Nodo pues OpBinariaNodo es herencia de esa
     TipoNodo tipo() const noexcept final override { return TipoNodo::Suma; }
     Arbol clone() const override;
-    double apply(double izquierda_value, double derecha_value) const noexcept final override {
-        return izquierda_value + derecha_value;
+    double apply(double izquierda_value, double derecha_value) const noexcept final override { //aplica la operacion a los hijos
+        return izquierda_value + derecha_value;	//valor de la suma de los hijos, para la evaluacion
     }
 
 protected:
@@ -243,7 +242,6 @@ class RestaNodo final : public OpBinariaNodo {
 public:
     using OpBinariaNodo::OpBinariaNodo;
     TipoNodo tipo() const noexcept final override { return TipoNodo::Resta; }
-    // Cambio: identifica este nodo binario como resta sin RTTI.
     Arbol clone() const override;
     double apply(double izquierda_value, double derecha_value) const noexcept final override {
         return izquierda_value - derecha_value;
@@ -258,7 +256,6 @@ class MultiplicaNodo final : public OpBinariaNodo {
 public:
     using OpBinariaNodo::OpBinariaNodo;
     TipoNodo tipo() const noexcept final override { return TipoNodo::Multiplica; }
-    // Cambio: identifica este nodo binario como multiplicacion sin RTTI.
     Arbol clone() const override;
     double apply(double izquierda_value, double derecha_value) const noexcept final override {
         return izquierda_value * derecha_value;
@@ -273,7 +270,6 @@ class DivideNodo final : public OpBinariaNodo {
 public:
     using OpBinariaNodo::OpBinariaNodo;
     TipoNodo tipo() const noexcept final override { return TipoNodo::Divide; }
-    // Cambio: identifica este nodo binario como division protegida sin RTTI.
     Arbol clone() const override;
     double apply(double izquierda_value, double derecha_value) const noexcept final override;
 
@@ -303,80 +299,45 @@ struct Dataset {
 Arbol parse_expresion(const std::string& expresion_text);
 
 // Clona completamente un arbol
-Arbol clone(const Nodo& rais);
+Arbol clone(const Nodo& raiz);
 
 // Cuenta el total de nodos de un arbol
-std::size_t num_Nodo(const Nodo& rais);
+std::size_t num_Nodo(const Nodo& raiz);
 
 // Calcula la profundidad maxima de un arbol (una RaizC hoja tiene profundidad 0)
-int Arbol_profundidad(const Nodo& rais);
+int Arbol_profundidad(const Nodo& raiz);
 
 // Simplifica subarboles compuestos solo por Constantees (plegado de Constantees)
-Arbol simplify_Constantes(Arbol rais);
+Arbol simplify_Constantes(Arbol raiz);
 
-// Genera un arbol aleatorio permitiendo que las ramas terminen antes de `max_profundidad`
+// Genera un arbol aleatorio permitiendo que las ramas terminen antes de 'max_profundidad'
 Arbol crecimiento_aleatorio(int max_profundidad, std::size_t variable_count, std::mt19937_64& rng);
 
 // Genera un arbol completo donde todas las ramas llegan hasta `exact_profundidad`
 Arbol crecimiento_completo(int profundidad_exacta, std::size_t variable_count, std::mt19937_64& rng);
 
-// Codigo de operacion para ejecutar un arbol aplanado de forma lineal sin llamadas virtuales
-enum class FlatOpcode : std::uint8_t {
-    Constant,
-    Variable,
-    Sqrt,
-    Add,
-    Subtract,
-    Multiply,
-    Divide
-};
-
-// Instruccion compacta de una secuencia lineal (orden postfijo) generada desde un Node
-struct FlatInstruction {
-    FlatOpcode opcode = FlatOpcode::Constant;
-    double constant_value = 0.0;
-    std::size_t variable_indice = 0;
-};
-
-// Representacion plana de un arbol de expresiones lista para evaluarse por bloques
-struct FlatProgram {
-    std::vector<FlatInstruction> instructions;
-    std::size_t max_stack_depth = 1;
-};
-
-// Convierte un arbol `Node` en una secuencia plana de instrucciones para evaluacion rapida
-FlatProgram compile_flat_program(const Nodo& rais);
-
-// Evalua un bloque de filas usando un programa aplanado y escribe las salidas en `output_buffer`
-void evaluate_flat_chunk(const FlatProgram& program,
-                          const double* const* filas,
-                          std::size_t variable_count,
-                          std::size_t row_count,
-                          double* output_buffer);
-
 // Calcula el Error Cuadratico Medio (MSE) evaluando por bloques (chunks) sobre el dataset,
 // con soporte de corte temprano exacto cuando se especifica `max_mse_cut`
-double fitness(const Nodo& rais, const Dataset& data, double max_mse_cut = std::numeric_limits<double>::infinity());
+double fitness(const Nodo& raiz, const Dataset& data, double max_mse_cut = std::numeric_limits<double>::infinity());
 
 // Cruza dos arboles clonandolos e intercambiando un subarbol al azar entre ambos
 std::pair<Arbol, Arbol> crossover(const Nodo& parent_a, const Nodo& parent_b, std::mt19937_64& rng);
 
 // Muta un arbol clonandolo y sustituyendo un subarbol elegido al azar por uno nuevo
-Arbol mutation(const Nodo& parent, std::size_t variable_count,
-              std::mt19937_64& rng, int new_subArbol_max_profundidad = 3);
+Arbol mutation(const Nodo& parent, std::size_t variable_count, std::mt19937_64& rng, int new_subArbol_max_profundidad = 3);
 
 // Cruza dos arboles verificando antes de clonar que ambos hijos respeten `max_profundidad`
-std::pair<Arbol, Arbol> profundidad_protected_crossover(const Nodo& parent_a, const Nodo& parent_b, int max_profundidad, std::mt19937_64& rng); //ultimo parametro es la generacion pseudoaleatoria
+std::pair<Arbol, Arbol> profundidad_protejida_crossover(const Nodo& parent_a, const Nodo& parent_b, int max_profundidad, std::mt19937_64& rng); //ultimo parametro es la generacion pseudoaleatoria
 
 // Muta un arbol verificando antes de clonar que el hijo respete `max_profundidad`
-Arbol profundidad_protected_mutation(const Nodo& parent, std::size_t variable_count, int max_profundidad, std::mt19937_64& rng);
+Arbol profundidad_protejida_mutacion(const Nodo& parent, std::size_t variable_count, int max_profundidad, std::mt19937_64& rng);
 
 // Parametros de configuracion para ejecutar el ciclo evolutivo completo
 struct GPOptions {
     std::size_t population_size = 100; // Tamano de la poblacion (debe ser multiplo de 4 y >= 4)
-    int max_profundidad = 7;                // Profundidad maxima permitida para los arboles
+    int max_profundidad = 7;           // Profundidad maxima permitida para los arboles
     std::size_t generations = 10;      // Numero de generaciones a ejecutar
-    std::uint64_t seed = 5;          // Semilla para reproducibilidad determinista
+    std::uint64_t seed = 5;            // Semilla para reproducibilidad determinista
     bool fold_Constantes = true;       // Activa o desactiva el plegado de Constantees
     bool early_cut = true;            // Activa o desactiva el corte temprano en fitness
     bool order_by_parent = true;      // Activa o desactiva ordenar padres por calificacion
@@ -412,8 +373,8 @@ GPBenchmark benchmark_gp(const Dataset& data, const GPOptions& options);
 // Resultados del benchmark aislado del operador de cruza
 struct CrossoverTiming {
     int profundidad = 0;
-    std::size_t Arbols = 0;
-    std::size_t resident_Arbols = 0;
+    std::size_t trees = 0;
+    std::size_t resident_trees = 0;
     std::size_t crossovers = 0;
     double seconds = 0.0;
     double mean_seconds_per_crossover = 0.0;
@@ -421,7 +382,7 @@ struct CrossoverTiming {
 };
 
 // Mide exclusivamente el tiempo de ejecucion de `crossover`
-CrossoverTiming benchmark_crossover(std::size_t Arbols, int profundidad,
+CrossoverTiming benchmark_crossover(std::size_t trees, int profundidad,
                                       std::size_t variables,
                                       std::uint64_t seed = 5,
                                       std::size_t batch_pairs = 0);
