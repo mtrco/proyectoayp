@@ -303,27 +303,60 @@ struct Dataset {
 Arbol parse_expresion(const std::string& expresion_text);
 
 // Clona completamente un arbol
-Arbol clone(const Nodo& root);
+Arbol clone(const Nodo& rais);
 
 // Cuenta el total de nodos de un arbol
-std::size_t num_Nodo(const Nodo& root);
+std::size_t num_Nodo(const Nodo& rais);
 
 // Calcula la profundidad maxima de un arbol (una RaizC hoja tiene profundidad 0)
-int Arbol_profundidad(const Nodo& root);
+int Arbol_profundidad(const Nodo& rais);
 
 // Simplifica subarboles compuestos solo por Constantees (plegado de Constantees)
-Arbol simplify_Constantes(Arbol root);
+Arbol simplify_Constantes(Arbol rais);
 
 // Genera un arbol aleatorio permitiendo que las ramas terminen antes de `max_profundidad`
-Arbol grow_random(int max_profundidad, std::size_t variable_count, std::mt19937_64& rng);
+Arbol crecimiento_aleatorio(int max_profundidad, std::size_t variable_count, std::mt19937_64& rng);
 
 // Genera un arbol completo donde todas las ramas llegan hasta `exact_profundidad`
-Arbol grow_full(int exact_profundidad, std::size_t variable_count, std::mt19937_64& rng);
+Arbol crecimiento_completo(int profundidad_exacta, std::size_t variable_count, std::mt19937_64& rng);
+
+// Codigo de operacion para ejecutar un arbol aplanado de forma lineal sin llamadas virtuales
+enum class FlatOpcode : std::uint8_t {
+    Constant,
+    Variable,
+    Sqrt,
+    Add,
+    Subtract,
+    Multiply,
+    Divide
+};
+
+// Instruccion compacta de una secuencia lineal (orden postfijo) generada desde un Node
+struct FlatInstruction {
+    FlatOpcode opcode = FlatOpcode::Constant;
+    double constant_value = 0.0;
+    std::size_t variable_indice = 0;
+};
+
+// Representacion plana de un arbol de expresiones lista para evaluarse por bloques
+struct FlatProgram {
+    std::vector<FlatInstruction> instructions;
+    std::size_t max_stack_depth = 1;
+};
+
+// Convierte un arbol `Node` en una secuencia plana de instrucciones para evaluacion rapida
+FlatProgram compile_flat_program(const Nodo& rais);
+
+// Evalua un bloque de filas usando un programa aplanado y escribe las salidas en `output_buffer`
+void evaluate_flat_chunk(const FlatProgram& program,
+                          const double* const* filas,
+                          std::size_t variable_count,
+                          std::size_t row_count,
+                          double* output_buffer);
 
 // Calcula el Error Cuadratico Medio (MSE) evaluando por bloques (chunks) sobre el dataset,
 // con soporte de corte temprano exacto cuando se especifica `max_mse_cut`
-double fitness(const Nodo& root, const Dataset& data,
-               double max_mse_cut = std::numeric_limits<double>::infinity());
+double fitness(const Nodo& rais, const Dataset& data, double max_mse_cut = std::numeric_limits<double>::infinity());
 
 // Cruza dos arboles clonandolos e intercambiando un subarbol al azar entre ambos
 std::pair<Arbol, Arbol> crossover(const Nodo& parent_a, const Nodo& parent_b, std::mt19937_64& rng);
@@ -333,19 +366,17 @@ Arbol mutation(const Nodo& parent, std::size_t variable_count,
               std::mt19937_64& rng, int new_subArbol_max_profundidad = 3);
 
 // Cruza dos arboles verificando antes de clonar que ambos hijos respeten `max_profundidad`
-std::pair<Arbol, Arbol> profundidad_protected_crossover(const Nodo& parent_a, const Nodo& parent_b,
-                                                int max_profundidad, std::mt19937_64& rng);
+std::pair<Arbol, Arbol> profundidad_protected_crossover(const Nodo& parent_a, const Nodo& parent_b, int max_profundidad, std::mt19937_64& rng); //ultimo parametro es la generacion pseudoaleatoria
 
 // Muta un arbol verificando antes de clonar que el hijo respete `max_profundidad`
-Arbol profundidad_protected_mutation(const Nodo& parent, std::size_t variable_count,
-                              int max_profundidad, std::mt19937_64& rng);
+Arbol profundidad_protected_mutation(const Nodo& parent, std::size_t variable_count, int max_profundidad, std::mt19937_64& rng);
 
 // Parametros de configuracion para ejecutar el ciclo evolutivo completo
 struct GPOptions {
-    std::size_t population_size = 40; // Tamano de la poblacion (debe ser multiplo de 4 y >= 4)
-    int max_profundidad = 5;                // Profundidad maxima permitida para los arboles
-    std::size_t generations = 5;      // Numero de generaciones a ejecutar
-    std::uint64_t seed = 42;          // Semilla para reproducibilidad determinista
+    std::size_t population_size = 100; // Tamano de la poblacion (debe ser multiplo de 4 y >= 4)
+    int max_profundidad = 7;                // Profundidad maxima permitida para los arboles
+    std::size_t generations = 10;      // Numero de generaciones a ejecutar
+    std::uint64_t seed = 5;          // Semilla para reproducibilidad determinista
     bool fold_Constantes = true;       // Activa o desactiva el plegado de Constantees
     bool early_cut = true;            // Activa o desactiva el corte temprano en fitness
     bool order_by_parent = true;      // Activa o desactiva ordenar padres por calificacion
@@ -392,7 +423,7 @@ struct CrossoverTiming {
 // Mide exclusivamente el tiempo de ejecucion de `crossover`
 CrossoverTiming benchmark_crossover(std::size_t Arbols, int profundidad,
                                       std::size_t variables,
-                                      std::uint64_t seed = 42,
+                                      std::uint64_t seed = 5,
                                       std::size_t batch_pairs = 0);
 
 // Ejecuta pruebas basicas de verificacion del modulo
