@@ -17,7 +17,7 @@ namespace gp {
 namespace {
 
 // Tipos de operadores binarios disponibles al construir o analizar expresiones
-enum class TipoOperador {
+enum class TipoOperador{
     Suma,
     Resta,
     Multiplica,
@@ -137,7 +137,7 @@ Arbol crecimiento_impl(int profundidad_restante, std::size_t variable_count,
     return crea_nodo_operador(binary_tipo, std::move(izq_subArbol), std::move(der_subArbol));
 }
 
-// Recorre el arbol y guarda en `slots` la direccion de memoria (¤t_Nodo) de cada ranura Arbol
+// Recorre el arbol y guarda en `slots` la direccion de memoria (&t_Nodo) de cada ranura Arbol
 void collect_slots_impl(Arbol& Nodo_actual, std::vector<Arbol*>& slots) {
     if (!Nodo_actual) return;
     slots.push_back(&Nodo_actual);
@@ -384,7 +384,7 @@ bool looks_like_header(const std::string& line) {
 
 // Representa un individuo dentro de la poblacion evolutiva
 struct Individual {
-    Arbol arbol;  // antes "Arbol Arbol": GCC no acepta un campo con el nombre de su tipo
+    Arbol arbol;
     double fitness_score = 0.0;
     std::uint64_t structure_hash = 0;
 };
@@ -746,7 +746,7 @@ RaizCNodo::RaizCNodo(Arbol hijo_Nodo) : hijos_Nodo_(std::move(hijo_Nodo)) {
 
 double RaizCNodo::eval_fila(const double* variables, std::size_t variable_count) const {
     const double hijo_value = hijos_Nodo_->eval_fila(variables, variable_count);
-    return std::sqrt(hijo_value > 0.0 ? hijo_value : 0.0);
+    return std::sqrt(hijo_value < 0.0 ? 0.0 : hijo_value);
 }
 
 void RaizCNodo::eval_chunk(const double* const* filas, std::size_t variable_count,
@@ -754,7 +754,7 @@ void RaizCNodo::eval_chunk(const double* const* filas, std::size_t variable_coun
     hijos_Nodo_->eval_chunk(filas, variable_count, fila_count, output_buffer);
     for (std::size_t fila_indice = 0; fila_indice < fila_count; ++fila_indice) {
         const double hijo_value = output_buffer[fila_indice];
-        output_buffer[fila_indice] = std::sqrt(hijo_value > 0.0 ? hijo_value : 0.0);
+        output_buffer[fila_indice] = std::sqrt(hijo_value < 0.0 ? 0.0 : hijo_value);
     }
     // Cambio: implementa eval_chunk evaluando el subarbol hijo en bloque y aplicando
     // la raiz cuadrada protegida sobre `output_buffer` en memoria contigua.
@@ -922,7 +922,7 @@ Arbol simplify_Constantes(Arbol raiz) {
         if (RaizC_Nodo.hijos().tipo() == TipoNodo::Constante) {
             const auto& Constante_hijo = static_cast<const ConstanteNodo&>(RaizC_Nodo.hijos());
             const double raw_value = Constante_hijo.value();
-            return std::make_unique<ConstanteNodo>(std::sqrt(raw_value > 0.0 ? raw_value : 0.0));
+            return std::make_unique<ConstanteNodo>(std::sqrt(raw_value < 0.0 ? 0.0 : raw_value));
         }
         return raiz;
     }
