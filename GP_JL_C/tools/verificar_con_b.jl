@@ -14,7 +14,7 @@
 length(ARGS) >= 1 || (println("Uso: julia tools/verificar_con_b.jl gp_b.exe [GP_JL_A] [dataset.csv]"); exit(2))
 const GP_B = ARGS[1]
 const ROOT_C = normpath(joinpath(@__DIR__, ".."))
-const ROOT_A = length(ARGS) >= 2 ? ARGS[2] : normpath(joinpath(ROOT_C, "..", "GP_JL_A"))
+const ROOT_A = length(ARGS) >= 2 ? abspath(ARGS[2]) : normpath(joinpath(ROOT_C, "..", "GP_JL_A_v6"))
 const DATA = length(ARGS) >= 3 ? ARGS[3] : joinpath(ROOT_C, "data", "ejemplo.csv")
 
 include(joinpath(ROOT_A, "src", "GPA.jl"))

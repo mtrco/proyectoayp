@@ -19,7 +19,7 @@
 #   5. GP completo: mismo historial del mejor MSE y mismo mejor arbol, con y sin cache.
 
 const ROOT_C = normpath(joinpath(@__DIR__, ".."))
-const ROOT_A = length(ARGS) >= 1 ? ARGS[1] : normpath(joinpath(ROOT_C, "..", "GP_JL_A"))
+const ROOT_A = length(ARGS) >= 1 ? abspath(ARGS[1]) : normpath(joinpath(ROOT_C, "..", "GP_JL_A_v6"))
 const DATA = length(ARGS) >= 2 ? ARGS[2] : joinpath(ROOT_C, "data", "ejemplo.csv")
 
 include(joinpath(ROOT_A, "src", "GPA.jl"))
