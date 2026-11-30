@@ -20,10 +20,10 @@
 #                              -1 (por defecto) = elegir segun la RAM: B necesita ~7 GB con
 #                              10,000 arboles de profundidad 15, asi que con menos de 12 GB usa 2500.
 #   -Julia "julia"             ejecutable de Julia
-#   -SinPendientes             GP completo sin plegado de constantes, corte temprano ni MSE
-#                              reutilizado de hijos identicos al padre (--no-fold --no-cut
-#                              --no-dup en B y C). Mismo resultado; usarlo si el profesor no
-#                              acepta esas optimizaciones.
+#   -SinPendientes             GP completo sin corte temprano ni MSE reutilizado de hijos
+#                              identicos al padre (--no-cut --no-dup en B y C) y, solo en B,
+#                              sin plegado de constantes (--no-fold). En C el plegado ya no se
+#                              puede apagar. Usarlo si el profesor no acepta esas optimizaciones.
 #
 # Regla confirmada: sin paralelismo. Todo corre en un solo hilo.
 #
@@ -108,7 +108,9 @@ $ram = [math]::Round($ramGB, 1)
 $juliaVersion = & $Julia --version
 # Sin comillas dobles dentro de -e: Windows PowerShell 5.1 las altera al pasarlas a Julia.
 $juliaThreads = (& $Julia @JuliaFlags -e 'println(Threads.nthreads()); println(Threads.ngcthreads())') -join " / "
-$pendientes = if ($SinPendientes) { "apagados (--no-fold --no-cut --no-dup)" } else { "activos" }
+$pendientes = if ($SinPendientes) {
+    "apagados (B: --no-fold --no-cut --no-dup; C: --no-cut --no-dup, plegado siempre activo)"
+} else { "activos" }
 @(
     "Fecha: $(Get-Date -Format 'yyyy-MM-dd HH:mm')",
     "CPU: $($cpu.Name)",
@@ -164,9 +166,10 @@ if (-not $SoloCrossover) {
         foreach ($d in $GPDepths) {
             $common = @("--bench-gp", "--data=$Data", "--population=5000", "--depths=$d",
                         "--generations=$Generations", "--seed=$s")
-            $extra = if ($SinPendientes) { @("--no-fold", "--no-cut", "--no-dup") } else { @() }
-            Invoke-GP "B" $B ($common + $extra) $s
-            Invoke-GP "C" $Julia ($JuliaFlags + $CMain + $common + $extra) $s
+            $extraB = if ($SinPendientes) { @("--no-fold", "--no-cut", "--no-dup") } else { @() }
+            $extraC = if ($SinPendientes) { @("--no-cut", "--no-dup") } else { @() }
+            Invoke-GP "B" $B ($common + $extraB) $s
+            Invoke-GP "C" $Julia ($JuliaFlags + $CMain + $common + $extraC) $s
             if ($IncluirA) { Invoke-GP "A" $Julia ($JuliaFlags + $AMain + $common) $s }
         }
     }

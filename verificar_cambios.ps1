@@ -1,7 +1,8 @@
-# Verifica el ultimo cambio en C (lista postfija y cache al reusarse) y mide cuanto ahorra.
-# Corre las pruebas y despues el GP completo de C con y sin el cambio
-# (--no-tape --reuse-min-size=0 da la version anterior). El mejor MSE de CADA generacion
-# debe ser IGUAL en las dos; solo debe cambiar el tiempo.
+# Verifica el cache al reusarse de C y mide cuanto ahorra.
+# Corre las pruebas y despues el GP completo de C con y sin cache al reusarse
+# (--reuse-min-size=0 lo apaga). El mejor MSE de CADA generacion debe ser IGUAL en las
+# dos; solo debe cambiar el tiempo. (La lista postfija y las operaciones vectoriales ya no
+# se pueden apagar.)
 #
 # Uso, desde PowerShell en C:\proyecto:
 #   .\verificar_cambios.ps1                 pruebas + GP en profundidades 7, 9 y 12 (~10 min)
@@ -41,13 +42,13 @@ if (Test-Path $gpb) {
 
 if ($SinMedir) { Write-Host "`nPruebas correctas."; exit 0 }
 
-Write-Host "`n[4] GP completo de C: sin el cambio (antes) contra con el cambio (ahora)"
+Write-Host "`n[4] GP completo de C: sin cache al reusarse (antes) contra con el (ahora)"
 Write-Host "    Poblacion 5000, $Generations generaciones, semilla $Seed, dataset3a, un proceso por corrida."
 $data = (Resolve-Path "datos\dataset3a.csv").Path
 $dir = Join-Path $PSScriptRoot ("verificacion_C_" + (Get-Date -Format "yyyyMMdd_HHmm"))
 New-Item -ItemType Directory -Path $dir | Out-Null
 $versions = @(
-    @{ Name = "antes"; Extra = @("--no-tape", "--reuse-min-size=0") },
+    @{ Name = "antes"; Extra = @("--reuse-min-size=0") },
     @{ Name = "ahora"; Extra = @() }
 )
 $summary = @()

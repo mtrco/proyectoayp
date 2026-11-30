@@ -33,20 +33,19 @@ A, B y C dan el mismo MSE, bit a bit, para los mismos árboles. Ver el README de
 
 **Optimizaciones que se pueden apagar.**
 
-- **En C** todas dan exactamente el mismo resultado; solo cambia el tiempo: `--no-fold`
-  (plegado de constantes), `--no-cut` (corte temprano exacto), `--no-order` (evaluar
-  primero los hijos de mejores padres), `--no-dup` (hijos idénticos a su padre reciben su
-  MSE sin evaluarse), `--no-tape` (recursión en vez de lista postfija),
-  `--reuse-min-size=0` (sin cache en los subárboles chicos que se reusan) y `--no-vector`
-  (fila por fila en vez de operaciones vectoriales de 64 filas; el profesor aceptó las
-  operaciones vectoriales).
-- **En B** existen las mismas cuatro primeras banderas, pero en la versión actual
+- **En C** todas dan exactamente el mismo resultado; solo cambia el tiempo: `--no-cut`
+  (corte temprano exacto), `--no-order` (evaluar primero los hijos de mejores padres),
+  `--no-dup` (hijos idénticos a su padre reciben su MSE sin evaluarse) y
+  `--reuse-min-size=0` (sin cache en los subárboles chicos que se reusan). El plegado de
+  constantes, la lista postfija y las operaciones vectoriales de 64 filas están siempre
+  activos (`--no-fold`, `--no-tape` y `--no-vector` ya no existen en C).
+- **En B** existen `--no-fold`, `--no-cut`, `--no-order` y `--no-dup`, pero en la versión actual
   `--no-fold`, `--no-cut` y `--no-order` **cambian la corrida**: el plegado modifica el
   árbol, el corte no es exacto y el orden cambia cómo se eligen los padres. Solo `--no-dup`
   da el mismo resultado. Detalles en [`GP_CPP20_B/README.md`](GP_CPP20_B/README.md).
 - A no tiene banderas de optimización.
 
-Los scripts de benchmark apagan `--no-fold`, `--no-cut` y `--no-dup` con `-SinPendientes`. El detalle y las
+Los scripts de benchmark apagan `--no-cut` y `--no-dup` (y en B también `--no-fold`) con `-SinPendientes`. El detalle y las
 mediciones están en [`docs/README.md`](docs/README.md#5-catálogo-de-técnicas-de-eficiencia).
 
 **Formato de salida.** A, B y C escriben `--bench-gp`, `--bench-crossover` e `--history` en

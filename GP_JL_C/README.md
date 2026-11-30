@@ -22,8 +22,8 @@ La explicacion detallada, con diagramas, esta en [`../docs/README.md`](../docs/R
 |---|---|---|
 | Compartir subarboles en vez de copiarlos | Valido ("suena a una buena idea") | Si: copia de camino |
 | Toda la poblacion en un solo grafo con cache de resultados | Valido | Si: un grafo en arreglos + cache |
-| Evaluacion por lotes | **No valido**; las **operaciones vectoriales** si (aclaracion posterior) | Operaciones vectoriales (seccion 11): cada instruccion de la lista opera sobre un vector de 64 filas. `--no-vector` regresa a fila por fila |
-| Arbol como arreglo postfijo | Valido, pero sin beneficio claro | Si, en los arboles de hasta 512 instrucciones (seccion 9; `--no-tape` la apaga) |
+| Evaluacion por lotes | **No valido**; las **operaciones vectoriales** si (aclaracion posterior) | Operaciones vectoriales (seccion 11): cada instruccion de la lista opera sobre un vector de 64 filas. Siempre activas |
+| Arbol como arreglo postfijo | Valido, pero sin beneficio claro | Si, siempre, en todos los arboles (seccion 9) |
 | Paralelismo | No permitido | Un solo hilo (el recolector de basura tambien: 1 hilo) |
 
 ## Idea central
@@ -35,7 +35,7 @@ La explicacion detallada, con diagramas, esta en [`../docs/README.md`](../docs/R
 | Metadatos | Se recorren para calcularlos | **Tamano, altura y mayor variable guardados en cada nodo** (O(1)) |
 | Clonar | Copia nodo por nodo (A comparte las hojas, que son inmutables) | **Innecesario**: un nodo nunca cambia, compartirlo es seguro |
 | Crossover / mutacion | Clonar padres completos e intercambiar | **Copia de camino**: solo los nodos de la raiz al punto de corte |
-| Evaluacion | A: lista postfija por bloques de 512 filas en el GP (recursiva fila por fila en `fitness`). B: recursiva por bloques de 64 filas. Siempre todos los nodos de cada hijo | **Lista postfija con operaciones vectoriales de 64 filas** y **cache** en los nodos grandes y en los chicos que se reusan (fila por fila con `--no-vector`) |
+| Evaluacion | A: lista postfija por bloques de 512 filas en el GP (recursiva fila por fila en `fitness`). B: recursiva por bloques de 64 filas. Siempre todos los nodos de cada hijo | **Lista postfija con operaciones vectoriales de 64 filas** y **cache** en los nodos grandes y en los chicos que se reusan |
 | Memoria | Recolector de basura (A) o memoria del sistema con `make_unique` (B) | **Sin objetos por nodo**: el recolector de basura casi no trabaja |
 
 ### 1. Un grafo en arreglos (`Graph`, `NodeRec`, `Tree`)
@@ -71,22 +71,17 @@ justo despues del padre. El generador se consume igual que en A.
   `prof_A(i) + altura_B(j) <= max` y `prof_B(j) + altura_A(i) <= max`. Es la misma regla
   que A y B: 128 intentos y, si ninguno sirve, intercambio de raices.
 
-### 4. Evaluacion fila por fila con cache de resultados
+### 4. Evaluacion con cache de resultados
 
-- Para cada fila i se recorre el arbol recursivamente, como en el manual (o su lista
-  postfija, seccion 9). Por defecto cada instruccion de la lista es una operacion vectorial
-  sobre 64 filas (seccion 11); con `--no-vector`, fila por fila.
+- El arbol se traduce una vez a su lista postfija (seccion 9) y cada instruccion de la
+  lista es una operacion vectorial sobre 64 filas (seccion 11). El error se suma fila por
+  fila, como en el manual. `eval_row` es la evaluacion recursiva de referencia (pruebas).
 - Los nodos con tamano >= S guardan su resultado en cada fila (en bloques de 8 MB, no en
   un objeto por nodo). Si el cache de un nodo esta completo para el dataset en uso, el
   nodo devuelve el valor guardado sin recorrer su subarbol.
 - Un hijo comparte casi todo con sus padres, ya evaluados: solo se calculan los nodos
   nuevos del camino y los subarboles pequenos (tamano < S) que cuelgan de el.
-- **Subarboles pequenos sin revisar cache y sin saltos**: debajo de S ningun nodo tiene
-  cache, asi que se usa un evaluador aparte que no lo revisa; elige el operador con
-  `ifelse` (se calculan + - * / y se toma uno) y lee las hojas sin saltos. Se le pasa el
-  indice del nodo, no su registro (pasar el registro obliga a copiarlo en cada llamada).
-- **S automatico**: 2^(profundidad + 1) con operaciones vectoriales (ver abajo); fila por fila (`--no-vector`),
-  16, o 32 en profundidad >= 11. Crece si la estimacion del cache pasa de 4 veces
+- **S automatico**: 2^(profundidad + 1) (ver abajo). Crece si la estimacion del cache pasa de 4 veces
   `--cache-mb`. La estimacion es muy conservadora y la memoria real la acota la
   compactacion del grafo. `--cache-min-size=K` lo fija a mano; `--cache-mb=0` desactiva
   el cache.
@@ -135,7 +130,7 @@ justo despues del padre. El generador se consume igual que en A.
   fila como A y B. El MSE es identico bit a bit con y sin cache.
 - El indice de variable se valida una vez por arbol (el mayor esta guardado en la raiz).
 
-### 5. Plegado de constantes (`--no-fold` lo apaga)
+### 5. Plegado de constantes (siempre activo)
 
 Un nodo cuyo subarbol no tiene variables (por ejemplo `(sqrt(0.25) + 0.1)`) calcula su
 valor al crearse, con las mismas operaciones protegidas, y lo guarda en `value`. La
@@ -170,7 +165,7 @@ el MSE del padre. Con el corte temprano se registra igual que si se hubiera eval
 que el GP es identico (lo comprueba `--test`). En B, entre 6% y 15% de los hijos son
 copias y el GP tarda de 7% a 12% menos; en C falta medirlo.
 
-### 9. Lista postfija (`--no-tape` la apaga)
+### 9. Lista postfija (siempre activa)
 
 Medido en un modelo de C en C++, el 93% del tiempo del GP era evaluar los hijos, y casi
 todo eso era **recorrer** el arbol, no calcular: en cada una de las 961 filas, la recursion
@@ -181,17 +176,15 @@ hijo (en el modelo, unos 13 ns por cada nodo del camino y por fila).
   hijo izquierdo, hijo derecho y luego el operador. Cada instruccion (`TapeOp`, 24 bytes)
   apila una variable, una constante o el valor guardado en el cache de un nodo, aplica un
   operador, o guarda el tope de la pila en el cache de un nodo.
-- Despues, **para cada fila**, se recorre la lista con una pila chica (`_run_tape`): cada
-  fila pasa por todo el arbol antes de empezar la siguiente. Asi es con `--no-vector`; por
-  defecto cada instruccion es una operacion vectorial sobre 64 filas (seccion 11).
+- Despues se recorre la lista con una pila; cada instruccion es una operacion vectorial
+  sobre 64 filas (seccion 11).
 - Un nodo con cache completo es **una sola instruccion**: su subarbol ni siquiera se recorre
   al traducir. Como los hijos comparten casi todo con sus padres, sus listas son cortas.
-- **Hibrido**: si la lista pasa de 512 instrucciones (`TAPE_MAX`), se usa la recursion. En
-  la poblacion inicial de profundidad 12 hay arboles de miles de nodos sin nada en cache, y
-  con listas tan largas el procesador ya no adivina la siguiente instruccion: la lista fue
-  2.5 veces mas lenta que la recursion (91 s contra 37 s en la poblacion inicial del modelo).
-- Mismas operaciones, en el mismo orden: el MSE es identico bit a bit (`--test` alterna
-  lista y recursion sobre el mismo grafo y compara contra el MSE de referencia).
+- Mismas operaciones, en el mismo orden: el MSE es identico bit a bit (`--test` lo compara
+  contra el MSE de referencia de `eval_row`).
+- Historia: antes la lista se recorria fila por fila y los arboles de mas de 512
+  instrucciones (`TAPE_MAX`) se evaluaban con una recursion con cache. Con las operaciones
+  vectoriales eso dejo de convenir y se quito, junto con `--no-tape` y `--no-vector`.
 
 ### 10. Cache al reusarse (`--reuse-min-size=K`, 4 por defecto; 0 lo apaga)
 
@@ -208,8 +201,6 @@ hijo (en el modelo, unos 13 ns por cada nodo del camino y por fila).
   profundidad 15 llegaban a 5.9 GB contra 2.0 GB con la regla (y 1.8 GB sin cache al
   reusarse). En profundidades 7 a 12 el tiempo es el mismo y en 12 el pico baja de 5.2 a
   4.4 GB.
-- Funciona con la lista postfija; si un arbol se evalua con la recursion, sus nodos chicos
-  quedan marcados pero no guardan cache.
 - El cache guarda exactamente el valor que da la operacion: el MSE no cambia.
 
 **Medido en el modelo de C en C++** (mismas estructuras y misma logica de evaluacion que
@@ -223,14 +214,13 @@ hilo. El historial del mejor MSE es identico con y sin los cambios en las tres p
 | 9 | 53.5 s | 29.8 s (1.8x) | 2.5 / 2.6 GB |
 | 12 | 148.4 s | 66.0 s (2.2x) | 4.2 / 5.1 GB |
 
-Falta medirlo en Julia: `--no-tape --reuse-min-size=0` da la version anterior para comparar.
+`--reuse-min-size=0` apaga el cache al reusarse para comparar (la lista postfija ya no se puede apagar).
 
-### 11. Operaciones vectoriales (`--no-vector` las apaga)
+### 11. Operaciones vectoriales (siempre activas)
 
 > El profesor dijo que la evaluacion por lotes no es valida, pero despues aclaro que
 > **operaciones vectoriales** si se permiten. Esto es eso: cada instruccion de la lista es
-> una operacion sobre vectores de 64 filas. `--no-vector` da la version fila por fila
-> (mismo resultado, solo cambia el tiempo).
+> una operacion sobre vectores de 64 filas.
 
 - Cada instruccion de la lista postfija (seccion 9) es una **operacion vectorial sobre 64
   filas** (`_run_tape_vector!`, `_fitness_tape_vector`): apilar el vector de una variable
@@ -238,13 +228,12 @@ Falta medirlo en Julia: `--no-tape --reuse-min-size=0` da la version anterior pa
   cache de un nodo; sumar, restar, multiplicar o dividir los dos vectores de arriba; sacar
   raiz al de arriba. Cada lugar de la pila es un vector de 64 valores.
 - El costo de decidir cada instruccion (el que dominaba con la lista fila por fila) se
-  reparte entre 64 filas, y los ciclos por columna son sencillos. Por eso aqui tambien
-  conviene la lista en los arboles largos: no se usa `TAPE_MAX`.
+  reparte entre 64 filas, y los ciclos por columna son sencillos. Por eso la lista conviene
+  tambien en los arboles largos.
 - La suma del error se hace **fila por fila, en el mismo orden**, con el mismo corte
   temprano, y las operaciones son las mismas (division y raiz protegidas incluidas): el
   MSE es identico bit a bit (`--test` lo compara con el MSE de referencia, tambien con
   arboles que llegan a Inf o NaN).
-- Con `--no-tape` no hay lista y la evaluacion es la recursion, fila por fila.
 
 Medido en el modelo de C en C++ (mismo protocolo que la seccion 10; historial del mejor
 MSE identico en las tres profundidades):
@@ -255,8 +244,9 @@ MSE identico en las tres profundidades):
 | 9 | 29.8 s | 8.4 s (3.5x) | 2.6 GB |
 | 12 | 66.0 s | 15.0 s (4.4x) | 5.2 GB |
 
-En Julia se midio el conjunto de las secciones 9 a 11 (ver "Medido en Julia"); falta
-medir cada una por separado con `--no-vector`, `--no-tape` y `--reuse-min-size=0`.
+En Julia se midio el conjunto de las secciones 9 a 11 (ver "Medido en Julia"). La lista
+fila por fila y la recursion ya no existen en el codigo; solo el cache al reusarse se puede
+apagar (`--reuse-min-size=0`).
 
 ### Resultado medido (mismo resultado, menos tiempo)
 
@@ -334,9 +324,6 @@ julia --startup-file=no -O3 main.jl --bench-gp --data=..\datos\dataset3a.csv --p
 | `--cache-mb=M` | Presupuesto aproximado del cache del GP, en MB (1024 por defecto; 0 = sin cache) |
 | `--cache-min-size=K` | Tamano minimo de subarbol que guarda cache (0 = automatico) |
 | `--reuse-min-size=K` | Los subarboles de K nodos o mas (y menores que el anterior) guardan cache la segunda vez que se evaluan (4 por defecto; 0 = no; mismo resultado) |
-| `--no-tape` | Evaluar con la recursion en vez de la lista postfija (mismo resultado) |
-| `--no-vector` | Recorrer la lista postfija fila por fila en vez de con operaciones vectoriales de 64 filas (mismo resultado). Antes se llamaba `--no-batch`, que sigue funcionando |
-| `--no-fold` | Sin plegado de constantes (mismo resultado) |
 | `--no-cut` | Sin corte temprano exacto (mismo resultado) |
 | `--no-order` | Evaluar los hijos en orden de creacion (mismo resultado) |
 | `--no-dup` | Evaluar tambien los hijos identicos a su padre (mismo resultado) |
@@ -349,11 +336,11 @@ lineas salen por stderr, asi que stdout sigue siendo solo el CSV que leen los sc
 tiempo de imprimirlas se descuenta del cronometro (al final de cada profundidad dice cuanto
 fue: unos 0.04 ms por linea en una terminal de Linux). `--quiet` las apaga.
 
-`--no-fold`, `--no-cut` y `--no-dup` existen porque esas optimizaciones estaban pendientes
-de confirmar con el profesor. Si no las acepta, se apagan sin cambiar el resultado.
-`--no-tape` y `--reuse-min-size=0` no son por eso (el profesor ya acepto el arreglo
-postfijo y el cache): sirven para medir cuanto ahorra cada una. Tampoco `--no-vector`:
-el profesor acepto las operaciones vectoriales (seccion 11).
+`--no-cut` y `--no-dup` existen porque esas optimizaciones estaban pendientes de confirmar
+con el profesor. Si no las acepta, se apagan sin cambiar el resultado. `--reuse-min-size=0`
+sirve para medir cuanto ahorra el cache al reusarse. El plegado de constantes, la lista
+postfija y las operaciones vectoriales estan siempre activos: `--no-fold`, `--no-tape` y
+`--no-vector` (o `--no-batch`) ya no existen y dan un error.
 
 Los benchmarks hacen primero una corrida pequena de calentamiento, para que **la
 compilacion JIT de Julia no se cuente en el tiempo**.
@@ -386,8 +373,6 @@ compilacion JIT de Julia no se cuente en el tiempo**.
 - `expression`, `eval_row`, MSE (incluida la tabla del manual), operadores protegidos,
   MSE = +Inf al desbordar y variables fuera de rango.
 - El registro de nodo mide 24 bytes y no tiene punteros.
-- El operador sin saltos da lo mismo, bit a bit, que el operador con saltos (incluidos
-  Inf, NaN, ceros y valores diminutos).
 - `grow_full` y `grow_random`: profundidades, todas las hojas a la profundidad exacta,
   metadatos guardados = reales, y que los arboles nuevos esten en preorden.
 - Ida y vuelta texto <-> arbol sin perdida.
@@ -395,15 +380,15 @@ compilacion JIT de Julia no se cuente en el tiempo**.
   tamano, que en 300 arboles cada subarbol plegado valga bit a bit lo mismo que recorrerlo
   (y este plegado si y solo si no tiene variables), y que Inf - Inf siga dando +Inf.
 - **Cache:** el MSE con cache (tamanos minimos 1, 4 y 16), sin cache y la referencia
-  escalar son identicos bit a bit, en frio, en caliente, alternando dos datasets y con y
-  sin plegado. Los hijos evaluados con los subarboles de sus padres en cache dan el mismo MSE.
+  escalar son identicos bit a bit, en frio, en caliente y alternando dos datasets. Los hijos
+  evaluados con los subarboles de sus padres en cache dan el mismo MSE.
 - **Corte temprano:** si devuelve un numero, es el MSE exacto; +Inf solo si el MSE real
   supera el corte.
 - **Copia de camino:** el crossover conserva el total de nodos, los metadatos de los
   hijos son correctos, solo se crean los nodos del camino y los padres no cambian.
 - Versiones protegidas: respetan `max_depth`, incluso al limite.
-- GP: elitismo; el cache, el plegado, el corte temprano y la compactacion del grafo no
-  alteran la corrida.
+- GP: elitismo; el cache, el corte temprano y la compactacion del grafo no alteran la
+  corrida.
 
 `tools/cross_check.jl` carga A y C en un solo proceso y comprueba:
 

@@ -228,7 +228,7 @@ profesor: "toda la población en un solo grafo con caché de resultados"). Cada 
 registro de 24 bytes; los hijos son posiciones en el arreglo. Un árbol es solo el número de
 su raíz, y los individuos comparten subárboles. Para evaluar, cada árbol se traduce una vez
 a una lista postfija (C12) cuyas instrucciones son operaciones vectoriales sobre 64 filas
-(C14; fila por fila con `--no-vector`).
+(C14; siempre activas).
 
 ![Población en un solo grafo](img/13_grafo.svg)
 
@@ -271,14 +271,14 @@ revisión del 20 al 28 de noviembre.
 | C4 | **Toda la población en un grafo en arreglos** | C | recolector de basura, memoria | GC de ~2.6 s a ~0 en prof. 12 | nuevo |
 | C5 | **Árboles en preorden** | C | memoria | (con C4) crossover 1.1-1.9× | nuevo |
 | C6 | Cache de resultados por nodo, en bloques | C | trabajo extra | generaciones casi gratis | existente / rehecho |
-| C7 | **Evaluador sin cache y sin saltos para subárboles chicos** | C | saltos, revisiones | 2.74 → 2.13 ns por nodo y fila | nuevo |
+| C7 | **Evaluador sin cache y sin saltos para subárboles chicos** | C | saltos, revisiones | 2.74 → 2.13 ns por nodo y fila | quitado: con C14 siempre activo ya no se usaba |
 | C8 | **S (tamaño mínimo con cache) elegido por velocidad** | C | trabajo extra | 8-11%; con dataset3a, 30% en prof. 12 | nuevo / ajustado |
-| C9 | **Plegado de constantes** | C | trabajo extra | (en el total) | nuevo |
+| C9 | **Plegado de constantes** | C | trabajo extra | (en el total) | nuevo; siempre activo |
 | C10 | **Corte temprano exacto** | C | trabajo extra | 4-7% de las filas (modelo) | nuevo |
 | C11 | **Compactación del grafo** en corridas largas | C | memoria | memoria acotada | nuevo |
-| C12 | **Lista postfija** (híbrida: hasta 512 instrucciones) | C | recorrer el árbol en cada fila | con C13: 1.8-2.2× del GP (modelo en C++) | nuevo |
+| C12 | **Lista postfija** (al principio híbrida: hasta 512 instrucciones) | C | recorrer el árbol en cada fila | con C13: 1.8-2.2× del GP (modelo en C++) | nuevo; siempre activa |
 | C13 | **Cache al reusarse** en subárboles chicos (4 ≤ tamaño < S) | C | subárboles chicos recalculados | (con C12) | nuevo |
-| C14 | **Operaciones vectoriales** sobre la lista postfija (vectores de 64 filas) | C | decidir cada instrucción en cada fila | 3.5-4.4× sobre C12 + C13 (modelo en C++); C12-C14 juntos en Julia: ~16× en prof. 12 | nuevo; aceptado por el profesor como operaciones vectoriales; `--no-vector` lo apaga |
+| C14 | **Operaciones vectoriales** sobre la lista postfija (vectores de 64 filas) | C | decidir cada instrucción en cada fila | 3.5-4.4× sobre C12 + C13 (modelo en C++); C12-C14 juntos en Julia: ~16× en prof. 12 | nuevo; aceptado por el profesor como operaciones vectoriales; siempre activo |
 | A1 | Hijos con una unión concreta de tipos | A | despacho dinámico | — | existente |
 | A2 | **Lista postfija por bloques de 512 filas** con plegado e instrucciones fusionadas | A (v6) | recorrer el árbol en cada fila | sin medición aislada | v6 |
 | A3 | Clon que comparte las hojas y anota los cortes en la misma pasada | A (v6) | copias | sin medición aislada | v6 |
@@ -622,7 +622,7 @@ unos 3 GB escritos contra 12.6 GB) y el grafo se compacta 1 vez en vez de 5, a c
 ~22% más operaciones. En profundidad 7 no cambia nada (2^8 = 256). La profundidad 15 no se
 usa en el GP completo.
 
-### C9. Plegado de constantes en C (`_op_record`; `--no-fold` lo apaga) — nuevo
+### C9. Plegado de constantes en C (`_op_record`; siempre activo) — nuevo
 
 Como los nodos de C no cambian, el plegado se hace **al crear el nodo**: si sus hijos son
 constantes o están plegados, calcula su valor (mismas operaciones protegidas) y lo guarda.
@@ -642,7 +642,12 @@ se copian a un grafo nuevo solo los árboles vivos (conservando lo que comparten
 cache). En el benchmark (10 generaciones) no llega a ocurrir; `--test` la fuerza y
 comprueba que no cambia el resultado.
 
-### C12. Lista postfija (`_compile!`, `_run_tape`, `_fitness_tape`; `--no-tape` la apaga) — nuevo
+### C12. Lista postfija (`_compile!`; siempre activa) — nuevo
+
+> Actualización: con las operaciones vectoriales (C14) siempre activas, se quitaron la lista
+> fila por fila (`_run_tape`, `_fitness_tape`), el híbrido con `TAPE_MAX`, la recursión con
+> cache (`_eval`, `_eval_small`) y las banderas `--no-tape` y `--no-vector`. Lo de abajo
+> describe cómo llegó C12 a su forma actual.
 
 En un modelo de C escrito en C++, el 93% del tiempo del GP era evaluar los hijos, y casi
 todo eso era recorrer el árbol: en cada fila, la recursión vuelve a leer el registro de cada
@@ -684,14 +689,13 @@ guardaba cientos de subárboles anidados (modelo: 5.9 GB contra 2.0 GB con 2,000
 
 El modelo usa las mismas estructuras y la misma lógica que C (calibrado: 37.5 s contra
 36.6 s de Julia en profundidad 7) pero otro generador aleatorio. Su historial del mejor MSE
-es idéntico con y sin C12 y C13 en las tres profundidades. Falta medirlo en Julia
-(`--no-tape --reuse-min-size=0` da la versión anterior).
+es idéntico con y sin C12 y C13 en las tres profundidades. En Julia ya solo se puede apagar
+C13 (`--reuse-min-size=0`).
 
-### C14. Operaciones vectoriales (`_run_tape_vector!`, `_fitness_tape_vector`; `--no-vector` las apaga) — nuevo
+### C14. Operaciones vectoriales (`_run_tape_vector!`, `_fitness_tape_vector`; siempre activas) — nuevo
 
 > El profesor dijo que la evaluación por lotes no es válida, pero aclaró que las
-> **operaciones vectoriales** sí se permiten. `--no-vector` regresa a fila por fila con el
-> mismo resultado.
+> **operaciones vectoriales** sí se permiten.
 
 Cada instrucción de la lista de C12 es una operación vectorial sobre 64 filas. Cada
 lugar de la pila es un vector de 64 valores: una variable apila su columna (el dataset
@@ -794,7 +798,7 @@ encendidas o apagadas, B hace corridas distintas.
 | Comando | Qué comprueba |
 |---|---|
 | `gp_b --test` | Versión actual: cinco comprobaciones (conteo de nodos, que el plegado reduzca una expresión de 9 a 7 nodos, su profundidad, un MSE exacto y que `benchmark_gp` corra). La versión anterior comprobaba además el MSE en 400 árboles con datos extremos, el preorden, la detección de hijos idénticos y el GP igual con y sin cada optimización |
-| `julia GP_JL_C/main.jl --test` | 1,598 comprobaciones (1,582 antes de C12 a C14): registro de 24 bytes, operador sin saltos = con saltos (Inf, NaN, ceros), preorden, plegado, cache con y sin plegado, corte temprano, lista postfija alternada con la recursión (con y sin plegado, varios S y K, otro dataset, corte temprano e hijos), copia de camino, detección de hijos idénticos a su padre, tamaño automático del cache con 961 filas, y el GP igual con/sin cache, plegado, corte, orden, `--no-dup`, lista postfija, cache al reusarse y compactación |
+| `julia GP_JL_C/main.jl --test` | Registro de 24 bytes, preorden, plegado, cache, corte temprano, lista postfija vectorial contra la referencia `eval_row` (varios S y K, otro dataset, corte temprano e hijos), copia de camino, detección de hijos idénticos a su padre, tamaño automático del cache con 961 filas, y el GP igual con/sin cache, corte, orden, `--no-dup`, cache al reusarse y compactación |
 | `julia GP_JL_A_v6/main.jl --test` | Las pruebas de A, más las de la v6: `_fitness_fast` igual a `fitness` (`isequal`) en 160 árboles, en casos especiales y en los bordes de los bloques de 512 filas, y el clon con hojas compartidas equivalente al clon completo |
 | `julia GP_JL_C/tools/cross_check.jl` | A y C generan los mismos árboles, los mismos hijos y la misma corrida completa (56,116 comprobaciones con la A original) |
 | `julia GP_JL_C/tools/verificar_con_b.jl gp_b` | 3,280 árboles generados por B evaluados por A, B y C: mismo MSE bit a bit. El 29 de noviembre A y C coincidieron en todos; B difirió en 11 (su raíz protegida convertía NaN en 0), ya corregido, y falta repetirlo |
@@ -952,18 +956,19 @@ julia --startup-file=no -O3 GP_JL_C/tools/cross_check.jl GP_JL_A_v6 datos/datase
 julia --startup-file=no -O3 GP_JL_C/tools/verificar_con_b.jl ./build/gp_b GP_JL_A_v6 datos/dataset3a.csv
 julia --startup-file=no -O3 GP_JL_C/main.jl --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_C_7.csv
 
-# C sin las optimizaciones pendientes de confirmar con el profesor (mismo resultado)
-julia GP_JL_C/main.jl --bench-gp ... --no-fold --no-cut --no-dup
+# C sin las optimizaciones pendientes de confirmar con el profesor (mismo resultado;
+# el plegado de C ya no se puede apagar)
+julia GP_JL_C/main.jl --bench-gp ... --no-cut --no-dup
 # En B las mismas banderas existen, pero --no-fold y --no-cut cambian la corrida (B-c, B-d)
 ./build/gp_b --bench-gp ... --no-fold --no-cut --no-dup
 
-# C sin lista postfija ni cache al reusarse (versión anterior; mismo resultado)
-julia GP_JL_C/main.jl --bench-gp ... --no-tape --reuse-min-size=0
+# C sin cache al reusarse (mismo resultado)
+julia GP_JL_C/main.jl --bench-gp ... --reuse-min-size=0
 ```
 
 En Windows, `correr_benchmarks.ps1` hace todo (pruebas, verificación cruzada y
-benchmarks); `-SinPendientes` mide sin plegado, corte temprano ni detección de hijos
-idénticos. Corre cada profundidad
+benchmarks); `-SinPendientes` mide sin corte temprano ni detección de hijos idénticos (y
+en B también sin plegado). Corre cada profundidad
 del GP en un proceso aparte, con 100 generaciones, y guarda el mejor MSE de cada generación
 en `gp_historial_<impl>.csv`.
 

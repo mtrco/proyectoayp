@@ -18,8 +18,8 @@ GP C - Julia, implementacion alternativa (toda la poblacion en un solo grafo en 
                                   [--seed=S] [--batch-pairs=0]
   julia main.jl --bench-gp [--data=dataset.csv] [--population=5000] [--depths=7,9,12]
                            [--generations=100] [--seed=S] [--history=archivo.csv]
-                           [--cache-mb=1024] [--cache-min-size=0] [--reuse-min-size=4] [--no-tape]
-                           [--no-vector] [--no-fold] [--no-cut] [--no-order] [--no-dup] [--quiet]
+                           [--cache-mb=1024] [--cache-min-size=0] [--reuse-min-size=4]
+                           [--no-cut] [--no-order] [--no-dup] [--quiet]
   julia main.jl --eval-file --file=arboles.txt [--data=dataset.csv]
        Una expresion por linea -> MSE(17 digitos)<TAB>profundidad<TAB>nodos<TAB>expresion
   julia main.jl --export-trees [--count=100] [--depth=5] [--variables=2] [--seed=S] [--full]
@@ -31,11 +31,6 @@ GP C - Julia, implementacion alternativa (toda la poblacion en un solo grafo en 
 --reuse-min-size: los subarboles de este tamano o mas (y menores que el de --cache-min-size)
                   guardan cache la segunda vez que se evaluan, es decir, solo si se reusan
                   (4 por defecto; 0 = no).
---no-tape:        evaluar recorriendo el arbol en cada fila (recursion) en vez de traducirlo
-                  antes a una lista postfija.
---no-vector:      recorrer la lista postfija fila por fila. Por defecto cada instruccion es una
-                  operacion vectorial sobre 64 filas (aprobada por el profesor). Con --no-tape
-                  no hay lista y siempre es fila por fila. (Antes se llamaba --no-batch.)
 --history:        archivo CSV con el mejor MSE de cada generacion (depth,generation,best_mse,
                   17 digitos), escrito fuera del cronometro. La generacion 0 es la poblacion inicial.
 --quiet:          no mostrar en vivo (por stderr) el mejor MSE de cada generacion. Sin --quiet,
@@ -44,11 +39,13 @@ GP C - Julia, implementacion alternativa (toda la poblacion en un solo grafo en 
 --seed:           semilla del generador aleatorio. Sin --seed se elige una al azar y se
                   imprime (por stderr) para poder repetir la corrida con --seed=S.
                   Los scripts de benchmark siempre pasan una (5 por defecto).
---no-fold:        no plegar los subarboles sin variables.
 --no-cut:         sin corte temprano exacto de los hijos que no pueden sobrevivir.
 --no-order:       evaluar los hijos en orden de creacion (por defecto, primero los de mejores padres).
 --no-dup:         evaluar tambien los hijos identicos a su padre (por defecto reciben el MSE del padre).
                   Todas estas optimizaciones dan el mismo resultado; se apagan si el profesor no las acepta.
+
+El plegado de constantes, la lista postfija y las operaciones vectoriales de 64 filas estan
+siempre activos (ya no existen --no-fold, --no-tape ni --no-vector).
 """
 
 const INT_OPTIONS = Set(["trees", "population", "generations", "variables", "seed",
@@ -63,24 +60,21 @@ function parse_args(args)
         "history" => "",
         "trees" => 10000, "population" => 5000, "generations" => 100, "variables" => 2,
         "seed" => -1, "batch-pairs" => 0, "count" => 100, "depth" => 5,
-        "cache-mb" => 1024, "cache-min-size" => 0, "reuse-min-size" => 4, "tape" => true, "vector" => true,
+        "cache-mb" => 1024, "cache-min-size" => 0, "reuse-min-size" => 4,
         "full" => false, "verbose" => false,
-        "fold" => true, "cut" => true, "order" => true, "dup" => true, "quiet" => false)
+        "cut" => true, "order" => true, "dup" => true, "quiet" => false)
     for arg in args[2:end]
         if arg == "--full"
             o["full"] = true
-        elseif arg == "--no-fold"
-            o["fold"] = false
+        elseif arg in ("--no-fold", "--no-tape", "--no-vector", "--no-batch")
+            error("$arg ya no existe: el plegado, la lista postfija y las operaciones " *
+                  "vectoriales estan siempre activos")
         elseif arg == "--no-cut"
             o["cut"] = false
         elseif arg == "--no-order"
             o["order"] = false
         elseif arg == "--no-dup"
             o["dup"] = false
-        elseif arg == "--no-tape"
-            o["tape"] = false
-        elseif arg == "--no-vector" || arg == "--no-batch"
-            o["vector"] = false
         elseif arg == "-v"
             o["verbose"] = true
         elseif arg == "--quiet"
@@ -148,8 +142,8 @@ function main(args)
     elseif mode == "--demo"
         data = read_csv(o["data"])
         result = full_gp(data, GPOptions(population_size=40, max_depth=4, generations=5,
-                                         seed=o["seed"], fold_constants=o["fold"],
-                                         early_cut=o["cut"], order_by_parent=o["order"]))
+                                         seed=o["seed"], early_cut=o["cut"],
+                                         order_by_parent=o["order"]))
         @printf("MSE final: %.6g\n", result.best_fitness)
         println("Expresion: ", expression(result.best))
         println("Mejor MSE por generacion:")
@@ -170,13 +164,10 @@ function main(args)
     elseif mode == "--bench-gp"
         data = read_csv(o["data"])
         # Calentamiento (JIT), con las opciones de la corrida y tambien de la impresion del
-        # avance; la segunda corrida compila la evaluacion recursiva, que con la lista
-        # postfija se usa en los arboles grandes (la poblacion inicial en profundidad 12).
-        for tape in (o["tape"], false)
-            full_gp(data, GPOptions(population_size=8, max_depth=3, generations=1, tape=tape,
-                                    reuse_min_size=o["reuse-min-size"], vector=o["vector"],
-                                    on_generation=Progress(devnull, 3, 1, time_ns(), 0)))
-        end
+        # avance.
+        full_gp(data, GPOptions(population_size=8, max_depth=3, generations=1,
+                                reuse_min_size=o["reuse-min-size"],
+                                on_generation=Progress(devnull, 3, 1, time_ns(), 0)))
         # Mejor MSE de cada generacion (0 = poblacion inicial), escrito fuera del cronometro.
         history = isempty(o["history"]) ? nothing : open(o["history"], "w")
         history === nothing || println(history, "depth,generation,best_mse")
@@ -186,10 +177,9 @@ function main(args)
             options = GPOptions(population_size=o["population"], max_depth=depth,
                                 generations=o["generations"], seed=o["seed"],
                                 cache_mb=o["cache-mb"], cache_min_size=o["cache-min-size"],
-                                fold_constants=o["fold"], early_cut=o["cut"],
+                                early_cut=o["cut"],
                                 order_by_parent=o["order"], skip_duplicates=o["dup"],
-                                tape=o["tape"], reuse_min_size=o["reuse-min-size"],
-                                vector=o["vector"], on_generation=progress)
+                                reuse_min_size=o["reuse-min-size"], on_generation=progress)
             GC.gc()  # memoria de la corrida anterior, fuera del cronometro
             t0 = time_ns()
             progress === nothing || (progress.start = t0)
