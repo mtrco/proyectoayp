@@ -384,7 +384,7 @@ bool looks_like_header(const std::string& line) {
 
 // Representa un individuo dentro de la poblacion evolutiva
 struct Individual {
-    Arbol Arbol;
+    Arbol arbol;  // antes "Arbol Arbol": GCC no acepta un campo con el nombre de su tipo
     double fitness_score = 0.0;
     std::uint64_t structure_hash = 0;
 };
@@ -579,7 +579,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
 
             const auto crossover_start = clock::now();
             auto [hijo_one, hijo_two] = profundidad_protejida_crossover(
-                *parent_one.Arbol, *parent_two.Arbol, options.max_profundidad, rng);
+                *parent_one.arbol, *parent_two.arbol, options.max_profundidad, rng);
             hijo_one = maybe_fold(std::move(hijo_one));
             hijo_two = maybe_fold(std::move(hijo_two));
             if (benchmark_stats) {
@@ -604,11 +604,11 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
                 options.skip_duplicates
                     ? (selected_parent.structure_hash != 0ULL
                            ? selected_parent.structure_hash
-                           : calcular_hash_arbol(*selected_parent.Arbol)) : 0ULL;
+                           : calcular_hash_arbol(*selected_parent.arbol)) : 0ULL;
 
             const auto mutation_start = clock::now();
             Arbol mutated_Arbol = profundidad_protejida_mutacion(
-                *selected_parent.Arbol, variable_count, options.max_profundidad, rng);
+                *selected_parent.arbol, variable_count, options.max_profundidad, rng);
             mutated_Arbol = maybe_fold(std::move(mutated_Arbol));
             if (benchmark_stats) {
                 benchmark_stats->mutation_seconds +=
@@ -653,7 +653,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
 
     const Individual& overall_best =
         *std::min_element(population.begin(), population.end(), better);
-    final_result.best = clone(*overall_best.Arbol);
+    final_result.best = clone(*overall_best.arbol);
     final_result.best_fitness = overall_best.fitness_score;
 
     if (benchmark_stats) {
