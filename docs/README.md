@@ -80,8 +80,7 @@ se crean hijos y se conservan los mejores:
 
 Las tres implementaciones aceptan las mismas opciones de línea de comandos
 (`--test`, `--demo`, `--bench-crossover`, `--bench-gp`, `--eval-file`, `--export-trees`).
-A y C escriben los resultados de los benchmarks en CSV; B, desde el 28 de noviembre, separa
-las columnas con `||`.
+Las tres escriben los resultados de los benchmarks en CSV, con las mismas columnas.
 
 ### 2.1 Crear árboles: `grow_full` y `grow_random`
 
@@ -315,6 +314,12 @@ Se aplica a cada árbol de la población inicial y a cada hijo: un subárbol sin
 pero el árbol sí: tiene menos nodos, así que en adelante el crossover y la mutación eligen
 entre otros puntos de corte, y la expresión impresa sale simplificada. Por eso la corrida
 es distinta con y sin `--no-fold`. (B7 y C9 guardan el valor sin tocar el árbol.)
+
+Además, la población inicial deja de ser 100% `grow_full`, como pide la Parte 4 C del
+manual: con semilla 5 y 2 variables, después de plegar, 99.8% de los 5,000 árboles de
+profundidad 7 (100% en 9 y 12) ya no tienen todas sus hojas a la profundidad pedida, y tienen
+15.6% menos nodos. En 8,000 árboles con dataset3a, el MSE antes y después de plegar es igual
+bit a bit.
 
 #### B-d. Corte temprano contra el peor padre (`fitness` con corte; `--no-cut` lo apaga)
 
@@ -803,8 +808,7 @@ A (`GP_JL_A_v6`); ver el README de C.
 
 > **Sobre B:** todos los números de B de esta sección son de la versión anterior de B (hasta
 > el 26 de noviembre). La versión actual (B-a a B-h) todavía no se ha medido con este
-> protocolo; `benchmarks\benchmark_B.ps1` la mide, aunque guarda sus resultados con el
-> formato `||` de B.
+> protocolo; `benchmarks\benchmark_B.ps1` la mide.
 
 ### 7.1 Versión anterior, contenedor Linux, `ejemplo.csv`, 10 generaciones
 
@@ -935,7 +939,7 @@ Detection in Symbolic Regression" (2025).
 cmake -S GP_CPP20_B -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ./build/gp_b --test
 # GP completo: un comando por profundidad (7, 9 y 12), 100 generaciones
-./build/gp_b --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_B_7.txt
+./build/gp_b --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_B_7.csv
 ./build/gp_b --bench-crossover --trees=10000 --depths=7,9,10,12,15 --variables=2
 
 # A

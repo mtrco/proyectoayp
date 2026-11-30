@@ -58,7 +58,7 @@ $b = "GP_CPP20_B\out\build\x64-release\gp_b.exe"
 & $b --test
 & $b --bench-crossover --trees=10000 --depths=7,9,10,12,15 --variables=2
 # GP completo: un comando por profundidad, 100 generaciones
-& $b --bench-gp --data=datos\dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_B_7.txt
+& $b --bench-gp --data=datos\dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_B_7.csv
 & $b --eval-file --file=arboles.txt --data=datos\dataset3a.csv
 & $b --export-trees --count=100 --depth=6 --variables=2 --seed=1 [--full]
 ```
@@ -83,22 +83,25 @@ dice cuánto descontó.
 
 ### Formato de salida
 
-`--bench-gp`, `--bench-crossover` e `--history` **ya no escriben CSV**: separan las
-columnas con `||` desde el 28 de noviembre. Por ejemplo, `--bench-gp` imprime:
+`--bench-gp`, `--bench-crossover` e `--history` escriben CSV con las mismas columnas que A y
+C: una línea de encabezado y una línea por profundidad (o por generación).
+
+| Modo | Encabezado |
+|---|---|
+| `--bench-gp` | `depth,population,generations,elapsed_seconds,best_mse,best_expression` |
+| `--bench-crossover` | `depth,trees,resident_trees,crossovers,elapsed_seconds,mean_seconds_per_crossover,mean_nodes` |
+| `--history` | `depth,generation,best_mse` (MSE con 17 dígitos; la generación 0 es la población inicial) |
+
+Por ejemplo:
 
 ```
-depth ||  population  ||  generations  ||  elapsed_seconds  ||  best_mse
-<profundidad>     ||     <población>      ||   <generaciones>     ||     <segundos>  ||    <mejor MSE>
-best_expression
-"<mejor expresión>"
+depth,population,generations,elapsed_seconds,best_mse,best_expression
+7,5000,100,<segundos>,<mejor MSE>,"<mejor expresión>"
 ```
 
-`--history` escribe un encabezado separado por tabuladores (`depth`, `generation`,
-`best_mse`) y después líneas `profundidad  ||  generación  ||  MSE`.
-
-Los scripts de `benchmarks\` esperan CSV (una línea de encabezado y una línea de datos por
-corrida), así que con B guardan estas líneas tal cual y el archivo `gp_B.csv` no se puede
-abrir como tabla. Los tiempos se pueden leer a mano.
+Los scripts de `benchmarks\` toman el encabezado y le agregan las columnas `impl` y `seed`,
+así que `gp_B.csv`, `crossover_B.csv` y `gp_historial_B.csv` se abren como tabla junto a los
+de A y C. Del 28 al 29 de noviembre B separó las columnas con `||`; ya volvió a CSV.
 
 `--eval-file` (`MSE<TAB>profundidad<TAB>nodos<TAB>expresión`, MSE con 17 dígitos) y
 `--export-trees` (una expresión por línea, constantes con 17 dígitos) siguen en el formato
@@ -210,6 +213,25 @@ generaciones y semilla 3 (g++). Mejor MSE final:
 | `--no-order` | 0.42222661744948958 |
 | `--no-dup` | 0.43538098834057054 (igual) |
 
+**El plegado y el manual.** El plegado no cambia el MSE de ningún árbol: en 8,000 árboles
+con dataset3a, el MSE antes y después de plegar es igual bit a bit. Lo que cambia es el
+árbol que pasa a la siguiente generación, y eso choca con dos puntos del manual:
+
+- **Parte 4 C** pide la población inicial "100% full method", y **Parte 2 A** dice que en
+  `grow_full` todas las hojas quedan a la profundidad pedida. Con el plegado, la población
+  inicial de B ya no es así. Con semilla 5 y 2 variables (5,000 árboles):
+
+  | Profundidad | Árboles que ya no son completos | Nodos promedio antes → después |
+  |---|---|---|
+  | 7 | 99.8% (2 quedan reducidos a una sola constante) | 137.0 → 115.4 (15.7% menos) |
+  | 9 | 100% | 445.1 → 375.8 (15.6% menos) |
+  | 12 | 100% | 2615.1 → 2206.5 (15.6% menos) |
+
+- **Parte 4 A** dice cómo se crean los hijos (crossover o mutación) y **Parte 5 B** pide que
+  los operadores conserven el mismo comportamiento en A, B y C. B agrega un paso más: después
+  de cada crossover y cada mutación simplifica al hijo. Por eso B hace corridas distintas a
+  las de A y C, y trabaja con árboles más chicos que otro B que siga el algoritmo tal cual.
+
 Para que el plegado y el corte volvieran a ser exactos, como en C, el plegado tendría que
 guardar el valor sin cambiar el árbol, y un hijo cortado tendría que recibir `+Inf`, con el
 umbral en el (N/2)-ésimo mejor hijo y no en el peor padre.
@@ -271,12 +293,13 @@ Diferencias con A y C que conviene explicar en el reporte: la selección de padr
 | El lector de expresiones vuelve a reconocer `sqrt(` (la traducción lo había cambiado a `RaizC(`) | B escribe `sqrt(...)`, así que no podía leer ni sus propias expresiones; `--eval-file` fallaba |
 | Volvieron las opciones `--trees`, `--depth` y `--export-trees`, y los encabezados `depth`, `trees`, `mean_nodes` y `best_expression` | Los usan los scripts y `verificar_con_b.jl` |
 | La raíz protegida pasó de `x > 0 ? x : 0` a `x < 0 ? 0 : x` (evaluación y plegado) | La forma anterior convertía NaN en 0; A y C lo conservan. Era la causa de las 11 diferencias |
+| `--bench-gp`, `--bench-crossover` e `--history` volvieron a escribir CSV (antes, columnas separadas con `||`) | Los scripts de `benchmarks\` esperan CSV; con `||` los archivos de B no se podían abrir como tabla |
 
 **Lo que ya no está** (respecto a la versión del 26 de noviembre): el asignador propio de
 nodos (`NodePool`), el nodo de 32 bytes, la evaluación sin saltos, los árboles generados en
 preorden, clonar y anotar los cortes en una sola pasada, el plegado sin modificar el árbol,
 el corte temprano exacto, el reemplazo con orden estable, la detección de hijos idénticos en
-el crossover, la semilla al azar cuando no se da `--seed` y la salida en CSV.
+el crossover y la semilla al azar cuando no se da `--seed`.
 
 ## Archivos
 

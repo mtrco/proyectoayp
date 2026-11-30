@@ -49,6 +49,6 @@ A, B y C dan el mismo MSE, bit a bit, para los mismos árboles. Ver el README de
 Los scripts de benchmark apagan `--no-fold`, `--no-cut` y `--no-dup` con `-SinPendientes`. El detalle y las
 mediciones están en [`docs/README.md`](docs/README.md#5-catálogo-de-técnicas-de-eficiencia).
 
-**Formato de salida de B.** Desde el 28 de noviembre, `--bench-gp`, `--bench-crossover` e
-`--history` de B separan las columnas con `||` en vez de comas, así que los archivos CSV que
-arman los scripts para B no se pueden abrir como tabla. A y C siguen escribiendo CSV.
+**Formato de salida.** A, B y C escriben `--bench-gp`, `--bench-crossover` e `--history` en
+CSV con las mismas columnas, así que los archivos que arman los scripts se pueden comparar
+directamente.
