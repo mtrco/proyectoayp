@@ -91,11 +91,11 @@ const FMT8 = Printf.Format("%.8g")
 const FMT17 = Printf.Format("%.17g")
 
 "Igual que `ostream << setprecision(p)` de C++ (formato %g). 17 digitos = sin perdida."
-function format_number(x::Float64, precision::Integer=8)
-    isnan(x) && return "nan"
-    isinf(x) && return x > 0 ? "inf" : "-inf"
-    fmt = precision == 8 ? FMT8 : precision == 17 ? FMT17 : Printf.Format("%.$(precision)g")
-    return Printf.format(fmt, x)
+function format_number(value::Float64, precision::Integer=8)
+    isnan(value) && return "nan"
+    isinf(value) && return value > 0 ? "inf" : "-inf"
+    format_spec = precision == 8 ? FMT8 : precision == 17 ? FMT17 : Printf.Format("%.$(precision)g")
+    return Printf.format(format_spec, value)
 end
 
 # ---------------------------------------------------------------------------
@@ -146,226 +146,230 @@ const DEFAULT_GRAPH = Graph()
 
 "Un arbol: su grafo y el indice de su raiz. Copiarlo no copia nodos."
 struct Tree
-    g::Graph
-    i::Int32
+    graph::Graph
+    root::Int32
 end
 
-@inline _isdirect(r::NodeRec) = r.kind <= K_VAR || (r.flags & FOLDED) != 0
-@inline _isconst(r::NodeRec) = r.kind == K_CONST || (r.flags & FOLDED) != 0
+@inline _isdirect(record::NodeRec) = record.kind <= K_VAR || (record.flags & FOLDED) != 0
+@inline _isconst(record::NodeRec) = record.kind == K_CONST || (record.flags & FOLDED) != 0
 
 "Mayor indice de variable del subarbol (0 = sin variables), en O(1)."
-@inline function _maxvar(r::NodeRec)::Int
-    r.kind == K_VAR && return Int(r.left)
-    _isconst(r) && return 0
-    return Int(r.value)
+@inline function _maxvar(record::NodeRec)::Int
+    record.kind == K_VAR && return Int(record.left)
+    _isconst(record) && return 0
+    return Int(record.value)
 end
 
-function _track!(g::Graph)
-    if !g.track
-        n = length(g.nodes)
-        g.cache_id = zeros(Int32, n)
-        g.cache_off = zeros(Int64, n)
-        g.track = true
+function _track!(graph::Graph)
+    if !graph.track
+        total_nodes = length(graph.nodes)
+        graph.cache_id = zeros(Int32, total_nodes)
+        graph.cache_off = zeros(Int64, total_nodes)
+        graph.track = true
     end
-    return g
+    return graph
 end
 
-@inline function _push!(g::Graph, r::NodeRec)::Int32
-    push!(g.nodes, r)
-    if g.track
-        push!(g.cache_id, Int32(0))
-        push!(g.cache_off, Int64(0))
+@inline function _push!(graph::Graph, record::NodeRec)::Int32
+    push!(graph.nodes, record)
+    if graph.track
+        push!(graph.cache_id, Int32(0))
+        push!(graph.cache_off, Int64(0))
     end
-    return Int32(length(g.nodes))
+    return Int32(length(graph.nodes))
 end
 
 "Registro de un operador a partir de sus hijos: tamano, altura, plegado (siempre) y variables."
-@inline function _op_record(g::Graph, op::UInt8, l::Int32, r::Int32)::NodeRec
-    nodes = g.nodes
-    L = @inbounds nodes[l]
-    if r == 0
-        folded = _isconst(L)
-        value = folded ? protected_sqrt(L.value) : Float64(_maxvar(L))
-        return NodeRec(l, Int32(0), L.size + Int32(1), L.height + Int16(1), op,
+@inline function _op_record(graph::Graph, op::UInt8, left::Int32, right::Int32)::NodeRec
+    nodes = graph.nodes
+    left_record = @inbounds nodes[left]
+    if right == 0
+        folded = _isconst(left_record)
+        value = folded ? protected_sqrt(left_record.value) : Float64(_maxvar(left_record))
+        return NodeRec(left, Int32(0), left_record.size + Int32(1), left_record.height + Int16(1), op,
                        folded ? FOLDED : 0x00, value)
     end
-    R = @inbounds nodes[r]
-    folded = _isconst(L) && _isconst(R)
-    value = folded ? apply(op, L.value, R.value) : Float64(max(_maxvar(L), _maxvar(R)))
-    return NodeRec(l, r, L.size + R.size + Int32(1), max(L.height, R.height) + Int16(1), op,
+    right_record = @inbounds nodes[right]
+    folded = _isconst(left_record) && _isconst(right_record)
+    value = folded ? apply(op, left_record.value, right_record.value) :
+                     Float64(max(_maxvar(left_record), _maxvar(right_record)))
+    return NodeRec(left, right, left_record.size + right_record.size + Int32(1),
+                   max(left_record.height, right_record.height) + Int16(1), op,
                    folded ? FOLDED : 0x00, value)
 end
 
-const_node(g::Graph, v::Float64) = _push!(g, NodeRec(Int32(0), Int32(0), Int32(1), Int16(0), K_CONST, 0x00, v))
+const_node(graph::Graph, value::Float64) =
+    _push!(graph, NodeRec(Int32(0), Int32(0), Int32(1), Int16(0), K_CONST, 0x00, value))
 
 "Nodo de la variable x`index`: hay una sola instancia por grafo, compartida."
-function var_node(g::Graph, index::Integer)
+function var_node(graph::Graph, index::Integer)
     index >= 1 || throw(ArgumentError("las variables empiezan en x1 (indice >= 1)"))
-    while length(g.vars) < index
-        push!(g.vars, Int32(0))
+    while length(graph.vars) < index
+        push!(graph.vars, Int32(0))
     end
-    n = @inbounds g.vars[index]
-    if n == 0
-        n = _push!(g, NodeRec(Int32(index), Int32(0), Int32(1), Int16(0), K_VAR, 0x00, 0.0))
-        g.vars[index] = n
+    node = @inbounds graph.vars[index]
+    if node == 0
+        node = _push!(graph, NodeRec(Int32(index), Int32(0), Int32(1), Int16(0), K_VAR, 0x00, 0.0))
+        graph.vars[index] = node
     end
-    return n
+    return node
 end
 
 "Nodo operador validado (para el lector de texto y las pruebas)."
-function op_node(g::Graph, op::UInt8, l::Integer, r::Integer=0)
+function op_node(graph::Graph, op::UInt8, left::Integer, right::Integer=0)
     (OP_ADD <= op <= OP_SQRT) || throw(ArgumentError("codigo de operacion invalido: $op"))
-    (op == OP_SQRT) == (r == 0) ||
+    (op == OP_SQRT) == (right == 0) ||
         throw(ArgumentError("'$(_symbol(op))' requiere $(op == OP_SQRT ? 1 : 2) hijo(s)"))
-    n = length(g.nodes)
-    (1 <= l <= n && 0 <= r <= n) || throw(ArgumentError("hijo inexistente en el grafo"))
-    return _push!(g, _op_record(g, op, Int32(l), Int32(r)))
+    total_nodes = length(graph.nodes)
+    (1 <= left <= total_nodes && 0 <= right <= total_nodes) || throw(ArgumentError("hijo inexistente en el grafo"))
+    return _push!(graph, _op_record(graph, op, Int32(left), Int32(right)))
 end
 
 "Suelta los nodos creados despues de `mark` (por ejemplo, los hijos del benchmark)."
-function _truncate!(g::Graph, mark::Int)
-    resize!(g.nodes, mark)
-    if g.track
-        resize!(g.cache_id, mark)
-        resize!(g.cache_off, mark)
+function _truncate!(graph::Graph, mark::Int)
+    resize!(graph.nodes, mark)
+    if graph.track
+        resize!(graph.cache_id, mark)
+        resize!(graph.cache_off, mark)
     end
-    for k in eachindex(g.vars)
-        g.vars[k] > mark && (g.vars[k] = 0)
+    for var_index in eachindex(graph.vars)
+        graph.vars[var_index] > mark && (graph.vars[var_index] = 0)
     end
-    return g
+    return graph
 end
 
-@inline _rec(t::Tree) = t.g.nodes[t.i]
+@inline _rec(tree::Tree) = tree.graph.nodes[tree.root]
 "Numero de nodos (O(1): se guarda en cada nodo)."
-node_count(t::Tree) = Int(_rec(t).size)
+node_count(tree::Tree) = Int(_rec(tree).size)
 "Profundidad del arbol, hoja sola = 0 (O(1): se guarda en cada nodo)."
-tree_depth(t::Tree) = Int(_rec(t).height)
+tree_depth(tree::Tree) = Int(_rec(tree).height)
 
 """
 Clonacion. Los nodos nunca cambian, asi que compartirlos es seguro: ningun operador
 puede alterar a un padre. Por eso `clone` devuelve el mismo arbol (aprobado por el
 profesor). `deep_copy_tree` hace una copia nodo por nodo, solo para pruebas.
 """
-clone(t::Tree) = t
-deep_copy_tree(t::Tree) = Tree(t.g, _deep_copy!(t.g, t.i))
-function _deep_copy!(g::Graph, n::Int32)::Int32
-    r = g.nodes[n]
-    r.kind == K_CONST && return const_node(g, r.value)
-    r.kind == K_VAR && return n
-    l = _deep_copy!(g, r.left)
-    rr = r.right == 0 ? Int32(0) : _deep_copy!(g, r.right)
-    return _push!(g, _op_record(g, r.kind, l, rr))
+clone(tree::Tree) = tree
+deep_copy_tree(tree::Tree) = Tree(tree.graph, _deep_copy!(tree.graph, tree.root))
+function _deep_copy!(graph::Graph, node::Int32)::Int32
+    record = graph.nodes[node]
+    record.kind == K_CONST && return const_node(graph, record.value)
+    record.kind == K_VAR && return node
+    left_copy = _deep_copy!(graph, record.left)
+    right_copy = record.right == 0 ? Int32(0) : _deep_copy!(graph, record.right)
+    return _push!(graph, _op_record(graph, record.kind, left_copy, right_copy))
 end
 
-function _same_graph(a::Tree, b::Tree)
-    a.g === b.g || throw(ArgumentError("los dos arboles deben estar en el mismo grafo"))
-    return a.g
+function _same_graph(tree_a::Tree, tree_b::Tree)
+    tree_a.graph === tree_b.graph || throw(ArgumentError("los dos arboles deben estar en el mismo grafo"))
+    return tree_a.graph
 end
 
-function expression(t::Tree, precision::Integer=8)
-    io = IOBuffer()
-    _expression(io, t.g.nodes, t.i, Int(precision))
-    return String(take!(io))
+function expression(tree::Tree, precision::Integer=8)
+    buffer = IOBuffer()
+    _expression(buffer, tree.graph.nodes, tree.root, Int(precision))
+    return String(take!(buffer))
 end
 
-function _expression(io::IO, nodes::Vector{NodeRec}, n::Int32, precision::Int)
-    r = nodes[n]
-    if r.kind == K_CONST
-        print(io, format_number(r.value, precision))
-    elseif r.kind == K_VAR
-        print(io, 'x', r.left)
-    elseif r.kind == OP_SQRT
+function _expression(io::IO, nodes::Vector{NodeRec}, node::Int32, precision::Int)
+    record = nodes[node]
+    if record.kind == K_CONST
+        print(io, format_number(record.value, precision))
+    elseif record.kind == K_VAR
+        print(io, 'x', record.left)
+    elseif record.kind == OP_SQRT
         print(io, "sqrt(")
-        _expression(io, nodes, r.left, precision)
+        _expression(io, nodes, record.left, precision)
         print(io, ')')
     else
         print(io, '(')
-        _expression(io, nodes, r.left, precision)
-        print(io, ' ', _symbol(r.kind), ' ')
-        _expression(io, nodes, r.right, precision)
+        _expression(io, nodes, record.left, precision)
+        print(io, ' ', _symbol(record.kind), ' ')
+        _expression(io, nodes, record.right, precision)
         print(io, ')')
     end
 end
 
-Base.show(io::IO, t::Tree) = print(io, expression(t))
+Base.show(io::IO, tree::Tree) = print(io, expression(tree))
 
 # ---------------------------------------------------------------------------
 # Lectura del formato de texto comun
 # ---------------------------------------------------------------------------
 mutable struct _Parser
-    s::String
+    text::String
     pos::Int
-    g::Graph
+    graph::Graph
 end
 
-_fail(p::_Parser, why) = throw(ArgumentError("Expresion invalida ($why) en posicion $(p.pos): $(p.s)"))
-_peek(p::_Parser) = p.pos <= ncodeunits(p.s) ? Char(codeunit(p.s, p.pos)) : '\0'
+_fail(parser::_Parser, reason) =
+    throw(ArgumentError("Expresion invalida ($reason) en posicion $(parser.pos): $(parser.text)"))
+_peek(parser::_Parser) = parser.pos <= ncodeunits(parser.text) ? Char(codeunit(parser.text, parser.pos)) : '\0'
 
-function _skip!(p::_Parser)
-    while _peek(p) == ' ' || _peek(p) == '\t'
-        p.pos += 1
+function _skip!(parser::_Parser)
+    while _peek(parser) == ' ' || _peek(parser) == '\t'
+        parser.pos += 1
     end
 end
 
-function _expect!(p::_Parser, c::Char)
-    _skip!(p)
-    _peek(p) == c || _fail(p, "se esperaba '$c'")
-    p.pos += 1
+function _expect!(parser::_Parser, expected::Char)
+    _skip!(parser)
+    _peek(parser) == expected || _fail(parser, "se esperaba '$expected'")
+    parser.pos += 1
 end
 
-function _matches(p::_Parser, word::String)
-    n = ncodeunits(word)
-    p.pos + n - 1 <= ncodeunits(p.s) || return false
-    for k in 1:n
-        codeunit(p.s, p.pos + k - 1) == codeunit(word, k) || return false
+function _matches(parser::_Parser, word::String)
+    word_length = ncodeunits(word)
+    parser.pos + word_length - 1 <= ncodeunits(parser.text) || return false
+    for offset in 1:word_length
+        codeunit(parser.text, parser.pos + offset - 1) == codeunit(word, offset) || return false
     end
     return true
 end
 
-function _token!(p::_Parser)
-    start = p.pos
-    while p.pos <= ncodeunits(p.s) && !(_peek(p) in (' ', '\t', '(', ')'))
-        p.pos += 1
+function _token!(parser::_Parser)
+    start = parser.pos
+    while parser.pos <= ncodeunits(parser.text) && !(_peek(parser) in (' ', '\t', '(', ')'))
+        parser.pos += 1
     end
-    return String(codeunits(p.s)[start:p.pos-1])
+    return String(codeunits(parser.text)[start:parser.pos-1])
 end
 
-function _parse_node!(p::_Parser)::Int32
-    _skip!(p)
-    c = _peek(p)
-    c == '\0' && _fail(p, "fin inesperado")
-    if c == '('
-        p.pos += 1
-        left = _parse_node!(p)
-        _skip!(p)
-        op = get(BINARY_BY_CHAR, _peek(p), nothing)
-        op === nothing && _fail(p, "operador desconocido")
-        p.pos += 1
-        right = _parse_node!(p)
-        _expect!(p, ')')
-        return op_node(p.g, op, left, right)
-    elseif _matches(p, "sqrt(")
-        p.pos += 5
-        child = _parse_node!(p)
-        _expect!(p, ')')
-        return op_node(p.g, OP_SQRT, child)
-    elseif c == 'x'
-        p.pos += 1
-        index = tryparse(Int, _token!(p))
-        (index === nothing || index < 1) && _fail(p, "variable invalida")
-        return var_node(p.g, index)
+function _parse_node!(parser::_Parser)::Int32
+    _skip!(parser)
+    char = _peek(parser)
+    char == '\0' && _fail(parser, "fin inesperado")
+    if char == '('
+        parser.pos += 1
+        left = _parse_node!(parser)
+        _skip!(parser)
+        op = get(BINARY_BY_CHAR, _peek(parser), nothing)
+        op === nothing && _fail(parser, "operador desconocido")
+        parser.pos += 1
+        right = _parse_node!(parser)
+        _expect!(parser, ')')
+        return op_node(parser.graph, op, left, right)
+    elseif _matches(parser, "sqrt(")
+        parser.pos += 5
+        child = _parse_node!(parser)
+        _expect!(parser, ')')
+        return op_node(parser.graph, OP_SQRT, child)
+    elseif char == 'x'
+        parser.pos += 1
+        index = tryparse(Int, _token!(parser))
+        (index === nothing || index < 1) && _fail(parser, "variable invalida")
+        return var_node(parser.graph, index)
     end
-    value = tryparse(Float64, _token!(p))
-    value === nothing && _fail(p, "numero invalido")
-    return const_node(p.g, value)
+    value = tryparse(Float64, _token!(parser))
+    value === nothing && _fail(parser, "numero invalido")
+    return const_node(parser.graph, value)
 end
 
 "Lee el formato de expression(): \"((x1 + -0.25) * sqrt(x2))\"."
 function parse_expression(text::AbstractString; graph::Graph=DEFAULT_GRAPH)::Tree
-    p = _Parser(String(text), 1, graph)
-    root = _parse_node!(p)
-    _skip!(p)
-    p.pos <= ncodeunits(p.s) && _fail(p, "texto sobrante")
+    parser = _Parser(String(text), 1, graph)
+    root = _parse_node!(parser)
+    _skip!(parser)
+    parser.pos <= ncodeunits(parser.text) && _fail(parser, "texto sobrante")
     return Tree(graph, root)
 end
 
@@ -385,20 +389,20 @@ struct Dataset
         (isempty(rows) || length(rows) != length(y)) &&
             throw(ArgumentError("Dataset vacio o inconsistente"))
         width = length(rows[1])
-        all(r -> length(r) == width, rows) ||
+        all(row -> length(row) == width, rows) ||
             throw(ArgumentError("Dimensiones inconsistentes del dataset"))
         cols = Matrix{Float64}(undef, length(rows), width)
-        for (i, r) in enumerate(rows), j in 1:width
-            cols[i, j] = r[j]
+        for (i, row) in enumerate(rows), j in 1:width
+            cols[i, j] = row[j]
         end
         DATASET_COUNTER[] += 1
-        return new([Vector{Float64}(r) for r in rows], Vector{Float64}(y), DATASET_COUNTER[],
+        return new([Vector{Float64}(row) for row in rows], Vector{Float64}(y), DATASET_COUNTER[],
                    cols)
     end
 end
 
-nvariables(d::Dataset) = length(d.rows[1])
-nrows(d::Dataset) = length(d.y)
+nvariables(data::Dataset) = length(data.rows[1])
+nrows(data::Dataset) = length(data.y)
 dataset_from_rows(rows::AbstractVector, y::AbstractVector) = Dataset(rows, y)
 
 "Mismo formato que B: x1,...,xn,y; encabezado opcional en la primera linea."
@@ -410,27 +414,27 @@ function read_csv(path::AbstractString)
     # lanza un error, el archivo no queda abierto (en Windows impediria borrarlo).
     for (line_number, line) in enumerate(readlines(path))
         isempty(strip(line)) && continue
-        fields = [strip(f) for f in split(line, ',')]
-        parsed = [tryparse(Float64, f) for f in fields]
+        fields = [strip(field) for field in split(line, ',')]
+        parsed = [tryparse(Float64, field) for field in fields]
         # Encabezado solo si NINGUN campo es numerico (p. ej. x1,x2,y), igual que A y B.
         line_number == 1 && all(isnothing, parsed) && continue
         values = Float64[]
-        why = ""
-        for (field, v) in zip(fields, parsed)
-            if v === nothing || !isfinite(v)
-                why = isempty(field) ? "campo vacio" : "numero invalido: $field"
+        problem = ""
+        for (field, parsed_value) in zip(fields, parsed)
+            if parsed_value === nothing || !isfinite(parsed_value)
+                problem = isempty(field) ? "campo vacio" : "numero invalido: $field"
                 break
             end
-            push!(values, v)
+            push!(values, parsed_value)
         end
-        if isempty(why) && length(values) < 2
-            why = "faltan columnas"
+        if isempty(problem) && length(values) < 2
+            problem = "faltan columnas"
         end
-        if isempty(why)
+        if isempty(problem)
             columns == 0 && (columns = length(values))
-            length(values) == columns || (why = "columnas inconsistentes")
+            length(values) == columns || (problem = "columnas inconsistentes")
         end
-        isempty(why) || error("CSV linea $line_number: $why")
+        isempty(problem) || error("CSV linea $line_number: $problem")
         push!(y, pop!(values))
         push!(rows, values)
     end
@@ -442,52 +446,52 @@ end
 # Evaluacion de referencia (recursiva) y piezas comunes
 # ---------------------------------------------------------------------------
 "Referencia recursiva sin cache y sin leer el plegado: evalua el arbol en un vector."
-eval_row(t::Tree, x::AbstractVector{Float64})::Float64 = _eval_row(t.g.nodes, t.i, x)
+eval_row(tree::Tree, row::AbstractVector{Float64})::Float64 = _eval_row(tree.graph.nodes, tree.root, row)
 
-function _eval_row(nodes::Vector{NodeRec}, n::Int32, x::AbstractVector{Float64})::Float64
-    r = nodes[n]
-    r.kind == K_CONST && return r.value
-    if r.kind == K_VAR
-        1 <= r.left <= length(x) || throw(ArgumentError("Indice de variable fuera del vector"))
-        return @inbounds x[r.left]
+function _eval_row(nodes::Vector{NodeRec}, node::Int32, row::AbstractVector{Float64})::Float64
+    record = nodes[node]
+    record.kind == K_CONST && return record.value
+    if record.kind == K_VAR
+        1 <= record.left <= length(row) || throw(ArgumentError("Indice de variable fuera del vector"))
+        return @inbounds row[record.left]
     end
-    a = _eval_row(nodes, r.left, x)
-    r.kind == OP_SQRT && return protected_sqrt(a)
-    return apply(r.kind, a, _eval_row(nodes, r.right, x))
+    left_value = _eval_row(nodes, record.left, row)
+    record.kind == OP_SQRT && return protected_sqrt(left_value)
+    return apply(record.kind, left_value, _eval_row(nodes, record.right, row))
 end
 
 const ZERO_ROW = [0.0]  # fila de relleno para datasets sin variables
 
 # Valor de un nodo que se lee directo (constante, variable o plegado), sin saltos: se
-# leen las dos posibilidades y se elige una con `ifelse`. x tiene al menos un elemento.
+# leen las dos posibilidades y se elige una con `ifelse`. row tiene al menos un elemento.
 # Se usa cuando la raiz misma se lee directo (fitness no arma lista para ella).
-@inline function _direct(r::NodeRec, x::Vector{Float64})::Float64
-    isvar = r.kind == K_VAR
-    v = @inbounds x[ifelse(isvar, r.left, Int32(1))]
-    return ifelse(isvar, v, r.value)
+@inline function _direct(record::NodeRec, row::Vector{Float64})::Float64
+    is_variable = record.kind == K_VAR
+    variable_value = @inbounds row[ifelse(is_variable, record.left, Int32(1))]
+    return ifelse(is_variable, variable_value, record.value)
 end
 
-@inline function _cache_ref(g::Graph, n::Int32)
-    off = @inbounds g.cache_off[n]
-    return @inbounds(g.blocks[off >> 32]), Int(off & 0xffffffff)
+@inline function _cache_ref(graph::Graph, node::Int32)
+    cache_offset = @inbounds graph.cache_off[node]
+    return @inbounds(graph.blocks[cache_offset >> 32]), Int(cache_offset & 0xffffffff)
 end
 
-function _new_slot!(g::Graph, rows::Int)::Int64
-    if isempty(g.blocks) || g.block_used + rows > length(g.blocks[end])
-        push!(g.blocks, Vector{Float64}(undef, max(BLOCK_VALUES, rows)))
-        g.block_used = 0
+function _new_slot!(graph::Graph, rows::Int)::Int64
+    if isempty(graph.blocks) || graph.block_used + rows > length(graph.blocks[end])
+        push!(graph.blocks, Vector{Float64}(undef, max(BLOCK_VALUES, rows)))
+        graph.block_used = 0
     end
-    start = g.block_used
-    g.block_used += rows
-    g.cache_values += rows
-    return (Int64(length(g.blocks)) << 32) | Int64(start)
+    start = graph.block_used
+    graph.block_used += rows
+    graph.cache_values += rows
+    return (Int64(length(graph.blocks)) << 32) | Int64(start)
 end
 
-function _abandon_filling!(g::Graph)
-    for n in g.filling
-        @inbounds g.cache_id[n] = Int32(0)
+function _abandon_filling!(graph::Graph)
+    for node in graph.filling
+        @inbounds graph.cache_id[node] = Int32(0)
     end
-    empty!(g.filling)
+    empty!(graph.filling)
 end
 
 # ---------------------------------------------------------------------------
@@ -525,63 +529,65 @@ const TAPE_STACK = Float64[]
 _tape_code(op::UInt8) = op == OP_ADD ? T_ADD : op == OP_SUB ? T_SUB : op == OP_MUL ? T_MUL :
                         op == OP_DIV ? T_DIV : T_SQRT
 
-# Traduce el subarbol `n` a postfijo (hijo izquierdo, derecho y luego el operador):
+# Traduce el subarbol `node` a postfijo (hijo izquierdo, derecho y luego el operador):
 # - nodo que se lee directo (variable, constante o plegado): T_VAR o T_CONST;
 # - nodo con cache completo para este dataset: T_CACHE (no se recorre su subarbol);
-# - nodo de tamano >= S: guarda su cache desde la primera vez que se evalua;
-# - nodo con reuse <= tamano < S: guarda su cache la SEGUNDA vez que se evalua (la
+# - nodo de tamano >= cache_min_size: guarda su cache desde la primera vez que se evalua;
+# - nodo con reuse <= tamano < cache_min_size: guarda su cache la SEGUNDA vez que se evalua (la
 #   primera solo se marca con SEEN). Asi solo guardan cache los subarboles chicos que de
-#   verdad se reusan, sin el costo de memoria de bajar S para toda la poblacion.
+#   verdad se reusan, sin el costo de memoria de bajar cache_min_size para toda la poblacion.
 # T_STORE lleva el nodo en `arg`; su lugar en el cache se reserva despues
 # (_resolve_stores!).
 # `covered`: un ancestro chico ya va a guardar su cache en esta evaluacion. Entonces este
 # nodo no guarda ni se marca: la proxima vez se lee el ancestro y no se baja hasta aqui.
 # Sin esta regla, en profundidad 15 (S = 512) cada hijo guardaba cientos de subarboles
 # anidados y la memoria se disparaba (modelo en C++: 5.9 GB contra 2.0 GB con 2,000 arboles).
-function _compile!(tape::Vector{TapeOp}, g::Graph, n::Int32, id::Int32, S::Int, reuse::Int,
+function _compile!(tape::Vector{TapeOp}, graph::Graph, node::Int32, dataset_id::Int32,
+                   cache_min_size::Int, reuse::Int,
                    covered::Bool=false)
-    r = @inbounds g.nodes[n]
-    if _isdirect(r)
-        push!(tape, r.kind == K_VAR ? TapeOp(T_VAR, r.left, 0, 0.0) :
-                                      TapeOp(T_CONST, Int32(0), 0, r.value))
+    record = @inbounds graph.nodes[node]
+    if _isdirect(record)
+        push!(tape, record.kind == K_VAR ? TapeOp(T_VAR, record.left, 0, 0.0) :
+                                           TapeOp(T_CONST, Int32(0), 0, record.value))
         return nothing
     end
-    cid = @inbounds g.cache_id[n]
-    if cid == id
-        off = @inbounds g.cache_off[n]
-        push!(tape, TapeOp(T_CACHE, Int32(off >> 32), Int(off & 0xffffffff), 0.0))
+    cache_state = @inbounds graph.cache_id[node]
+    if cache_state == dataset_id
+        cache_offset = @inbounds graph.cache_off[node]
+        push!(tape, TapeOp(T_CACHE, Int32(cache_offset >> 32), Int(cache_offset & 0xffffffff), 0.0))
         return nothing
     end
-    small = !covered && reuse > 0 && reuse <= r.size < S
-    inside = covered || (small && cid == SEEN)  # este nodo guardara: sus hijos no
-    _compile!(tape, g, r.left, id, S, reuse, inside)
-    r.kind == OP_SQRT || _compile!(tape, g, r.right, id, S, reuse, inside)
-    push!(tape, TapeOp(_tape_code(r.kind), Int32(0), 0, 0.0))
-    store = r.size >= S || cid == -id
-    if !store && small
-        if cid == SEEN
-            store = true
+    is_small = !covered && reuse > 0 && reuse <= record.size < cache_min_size
+    children_covered = covered || (is_small && cache_state == SEEN)  # este nodo guardara: sus hijos no
+    _compile!(tape, graph, record.left, dataset_id, cache_min_size, reuse, children_covered)
+    record.kind == OP_SQRT ||
+        _compile!(tape, graph, record.right, dataset_id, cache_min_size, reuse, children_covered)
+    push!(tape, TapeOp(_tape_code(record.kind), Int32(0), 0, 0.0))
+    must_store = record.size >= cache_min_size || cache_state == -dataset_id
+    if !must_store && is_small
+        if cache_state == SEEN
+            must_store = true
         else
-            @inbounds g.cache_id[n] = SEEN
+            @inbounds graph.cache_id[node] = SEEN
         end
     end
-    store && push!(tape, TapeOp(T_STORE, n, 0, 0.0))
+    must_store && push!(tape, TapeOp(T_STORE, node, 0, 0.0))
     return nothing
 end
 
 # Reserva el cache de los nodos que se van a guardar y pone su lugar en la lista.
-function _resolve_stores!(tape::Vector{TapeOp}, g::Graph, id::Int32, rows::Int)
-    @inbounds for k in eachindex(tape)
-        op = tape[k]
-        op.code == T_STORE || continue
-        n = op.arg
-        if g.cache_id[n] != -id   # un nodo repetido en el arbol se reserva una sola vez
-            g.cache_off[n] = _new_slot!(g, rows)
-            g.cache_id[n] = -id
-            push!(g.filling, n)
+function _resolve_stores!(tape::Vector{TapeOp}, graph::Graph, dataset_id::Int32, rows::Int)
+    @inbounds for position in eachindex(tape)
+        instruction = tape[position]
+        instruction.code == T_STORE || continue
+        node = instruction.arg
+        if graph.cache_id[node] != -dataset_id   # un nodo repetido en el arbol se reserva una sola vez
+            graph.cache_off[node] = _new_slot!(graph, rows)
+            graph.cache_id[node] = -dataset_id
+            push!(graph.filling, node)
         end
-        off = g.cache_off[n]
-        tape[k] = TapeOp(T_STORE, Int32(off >> 32), Int(off & 0xffffffff), 0.0)
+        cache_offset = graph.cache_off[node]
+        tape[position] = TapeOp(T_STORE, Int32(cache_offset >> 32), Int(cache_offset & 0xffffffff), 0.0)
     end
     return nothing
 end
@@ -598,64 +604,64 @@ const VECTOR_ROWS = 64
 
 function _run_tape_vector!(tape::Vector{TapeOp}, stack::Vector{Float64},
                           blocks::Vector{Vector{Float64}}, cols::Matrix{Float64},
-                          start::Int, count::Int)
-    B = VECTOR_ROWS
-    sp = 0
-    @inbounds for op in tape
-        c = op.code
-        if c == T_VAR
-            base = sp * B
-            sp += 1
-            j = Int(op.arg)
-            for k in 1:count
-                stack[base + k] = cols[start + k, j]
+                          group_start::Int, group_rows::Int)
+    slot_size = VECTOR_ROWS
+    slots_used = 0
+    @inbounds for instruction in tape
+        code = instruction.code
+        if code == T_VAR
+            slot_start = slots_used * slot_size
+            slots_used += 1
+            variable = Int(instruction.arg)
+            for row in 1:group_rows
+                stack[slot_start + row] = cols[group_start + row, variable]
             end
-        elseif c == T_CONST
-            base = sp * B
-            sp += 1
-            v = op.value
-            for k in 1:count
-                stack[base + k] = v
+        elseif code == T_CONST
+            slot_start = slots_used * slot_size
+            slots_used += 1
+            constant = instruction.value
+            for row in 1:group_rows
+                stack[slot_start + row] = constant
             end
-        elseif c == T_CACHE
-            base = sp * B
-            sp += 1
-            block = blocks[op.arg]
-            first = op.start + start
-            for k in 1:count
-                stack[base + k] = block[first + k]
+        elseif code == T_CACHE
+            slot_start = slots_used * slot_size
+            slots_used += 1
+            block = blocks[instruction.arg]
+            cache_start = instruction.start + group_start
+            for row in 1:group_rows
+                stack[slot_start + row] = block[cache_start + row]
             end
-        elseif c == T_STORE
-            base = (sp - 1) * B
-            block = blocks[op.arg]
-            first = op.start + start
-            for k in 1:count
-                block[first + k] = stack[base + k]
+        elseif code == T_STORE
+            slot_start = (slots_used - 1) * slot_size
+            block = blocks[instruction.arg]
+            cache_start = instruction.start + group_start
+            for row in 1:group_rows
+                block[cache_start + row] = stack[slot_start + row]
             end
-        elseif c == T_SQRT
-            base = (sp - 1) * B
-            for k in 1:count
-                stack[base + k] = protected_sqrt(stack[base + k])
+        elseif code == T_SQRT
+            slot_start = (slots_used - 1) * slot_size
+            for row in 1:group_rows
+                stack[slot_start + row] = protected_sqrt(stack[slot_start + row])
             end
         else
-            right = (sp - 1) * B
-            sp -= 1
-            left = (sp - 1) * B
-            if c == T_ADD
-                for k in 1:count
-                    stack[left + k] = stack[left + k] + stack[right + k]
+            right_slot = (slots_used - 1) * slot_size
+            slots_used -= 1
+            left_slot = (slots_used - 1) * slot_size
+            if code == T_ADD
+                for row in 1:group_rows
+                    stack[left_slot + row] = stack[left_slot + row] + stack[right_slot + row]
                 end
-            elseif c == T_SUB
-                for k in 1:count
-                    stack[left + k] = stack[left + k] - stack[right + k]
+            elseif code == T_SUB
+                for row in 1:group_rows
+                    stack[left_slot + row] = stack[left_slot + row] - stack[right_slot + row]
                 end
-            elseif c == T_MUL
-                for k in 1:count
-                    stack[left + k] = stack[left + k] * stack[right + k]
+            elseif code == T_MUL
+                for row in 1:group_rows
+                    stack[left_slot + row] = stack[left_slot + row] * stack[right_slot + row]
                 end
             else
-                for k in 1:count
-                    stack[left + k] = protected_div(stack[left + k], stack[right + k])
+                for row in 1:group_rows
+                    stack[left_slot + row] = protected_div(stack[left_slot + row], stack[right_slot + row])
                 end
             end
         end
@@ -664,35 +670,35 @@ function _run_tape_vector!(tape::Vector{TapeOp}, stack::Vector{Float64},
 end
 
 # Ciclo de filas de fitness, con las predicciones de VECTOR_ROWS filas a la vez.
-function _fitness_tape_vector(g::Graph, data::Dataset, id::Int32, rows::Int,
-                             stack_size::Int, cut::Float64)::Float64
+function _fitness_tape_vector(graph::Graph, data::Dataset, dataset_id::Int32, rows::Int,
+                             stack_slots::Int, cut::Float64)::Float64
     tape = TAPE
-    _resolve_stores!(tape, g, id, rows)
+    _resolve_stores!(tape, graph, dataset_id, rows)
     stack = TAPE_STACK
-    length(stack) < VECTOR_ROWS * stack_size && resize!(stack, VECTOR_ROWS * stack_size)
-    blocks, cols, y = g.blocks, data.cols, data.y
+    length(stack) < VECTOR_ROWS * stack_slots && resize!(stack, VECTOR_ROWS * stack_slots)
+    blocks, cols, y = graph.blocks, data.cols, data.y
     total = 0.0
-    for start in 0:VECTOR_ROWS:(rows - 1)
-        count = min(VECTOR_ROWS, rows - start)
-        _run_tape_vector!(tape, stack, blocks, cols, start, count)
-        @inbounds for k in 1:count  # stack[1:count] = prediccion de las filas del vector
-            difference = y[start + k] - stack[k]
+    for group_start in 0:VECTOR_ROWS:(rows - 1)
+        group_rows = min(VECTOR_ROWS, rows - group_start)
+        _run_tape_vector!(tape, stack, blocks, cols, group_start, group_rows)
+        @inbounds for row in 1:group_rows  # stack[1:group_rows] = prediccion de las filas del vector
+            difference = y[group_start + row] - stack[row]
             squared = difference * difference
             if !isfinite(squared)
-                _abandon_filling!(g)
+                _abandon_filling!(graph)
                 return Inf
             end
             total += squared
             if !isfinite(total) || total / rows > cut
-                _abandon_filling!(g)
+                _abandon_filling!(graph)
                 return Inf
             end
         end
     end
-    for n in g.filling
-        @inbounds g.cache_id[n] = id  # cache completo para todas las filas
+    for node in graph.filling
+        @inbounds graph.cache_id[node] = dataset_id  # cache completo para todas las filas
     end
-    empty!(g.filling)
+    empty!(graph.filling)
     return total / rows
 end
 
@@ -708,28 +714,28 @@ mas (y menos de cache_min_size) lo guardan la segunda vez que se evaluan. No cam
 Con `cut` finito, deja de evaluar en cuanto el MSE parcial (suma/n) supera `cut`: las
 filas restantes solo pueden sumar, asi que el MSE final seria mayor; devuelve +Inf.
 """
-function fitness(t::Tree, data::Dataset, cache_min_size::Integer=DEFAULT_CACHE_MIN_SIZE;
+function fitness(tree::Tree, data::Dataset, cache_min_size::Integer=DEFAULT_CACHE_MIN_SIZE;
                  cut::Float64=Inf, reuse_min_size::Integer=0)::Float64
-    g = _track!(t.g)
-    root = g.nodes[t.i]
+    graph = _track!(tree.graph)
+    root_record = graph.nodes[tree.root]
     width = nvariables(data)
     # Indices de variable validados UNA vez por arbol (el mayor esta en la raiz).
-    _maxvar(root) <= width || throw(ArgumentError("Indice de variable fuera del vector"))
-    _abandon_filling!(g)  # por si una evaluacion anterior se interrumpio
+    _maxvar(root_record) <= width || throw(ArgumentError("Indice de variable fuera del vector"))
+    _abandon_filling!(graph)  # por si una evaluacion anterior se interrumpio
     rows = nrows(data)
-    id = Int32(data.id)
-    if !_isdirect(root)
-        S = Int(min(cache_min_size, typemax(Int32) + 1))
-        reuse = cache_min_size >= NO_CACHE ? 0 : Int(reuse_min_size)
+    dataset_id = Int32(data.id)
+    if !_isdirect(root_record)
+        clipped_min_size = Int(min(cache_min_size, typemax(Int32) + 1))
+        reuse_size = cache_min_size >= NO_CACHE ? 0 : Int(reuse_min_size)
         empty!(TAPE)
-        _compile!(TAPE, g, t.i, id, S, reuse)
-        return _fitness_tape_vector(g, data, id, rows, Int(root.height) + 2, cut)
+        _compile!(TAPE, graph, tree.root, dataset_id, clipped_min_size, reuse_size)
+        return _fitness_tape_vector(graph, data, dataset_id, rows, Int(root_record.height) + 2, cut)
     end
     # Raiz que se lee directo (constante, variable o plegada): no hace falta lista.
     total = 0.0
     @inbounds for i in 1:rows
-        x = width == 0 ? ZERO_ROW : data.rows[i]
-        difference = data.y[i] - _direct(root, x)
+        row = width == 0 ? ZERO_ROW : data.rows[i]
+        difference = data.y[i] - _direct(root_record, row)
         squared = difference * difference
         isfinite(squared) || return Inf
         total += squared
@@ -751,12 +757,12 @@ function auto_cache_min_size(population::Integer, max_depth::Integer, rows::Inte
                              cache_mb::Integer)
     cache_mb <= 0 && return NO_CACHE
     budget = cache_mb * 2.0^20
-    expected_nodes = sum(1.8^k for k in 0:max_depth)
-    S = 2^(max_depth + 1)
-    while S < 2^20 && 2.0 * population * expected_nodes / S * rows * 8.0 > 4.0 * budget
-        S *= 2
+    expected_nodes = sum(1.8^level for level in 0:max_depth)
+    min_size = 2^(max_depth + 1)
+    while min_size < 2^20 && 2.0 * population * expected_nodes / min_size * rows * 8.0 > 4.0 * budget
+        min_size *= 2
     end
-    return S
+    return min_size
 end
 
 # ---------------------------------------------------------------------------
@@ -766,19 +772,19 @@ end
 
 # El padre se reserva ANTES que sus hijos: el arbol queda en memoria en preorden. El
 # generador se consume igual que en A: operador, hijo izquierdo, hijo derecho.
-function _grow!(g::Graph, remaining::Int, nvars::Int, rng::AbstractRNG, full::Bool)::Int32
+function _grow!(graph::Graph, remaining::Int, nvars::Int, rng::AbstractRNG, full::Bool)::Int32
     if remaining == 0 || (!full && rand(rng, 0:3) == 0)
         if nvars == 0 || rand(rng, 0:1) == 0
-            return const_node(g, random_constant(rng))
+            return const_node(graph, random_constant(rng))
         end
-        return var_node(g, rand(rng, 1:nvars))
+        return var_node(graph, rand(rng, 1:nvars))
     end
-    op = RANDOM_OPS[rand(rng, 1:5)]
-    me = _push!(g, NodeRec(Int32(0), Int32(0), Int32(0), Int16(0), op, 0x00, 0.0))
-    left = _grow!(g, remaining - 1, nvars, rng, full)
-    right = op == OP_SQRT ? Int32(0) : _grow!(g, remaining - 1, nvars, rng, full)
-    @inbounds g.nodes[me] = _op_record(g, op, left, right)
-    return me
+    operator = RANDOM_OPS[rand(rng, 1:5)]
+    parent = _push!(graph, NodeRec(Int32(0), Int32(0), Int32(0), Int16(0), operator, 0x00, 0.0))
+    left = _grow!(graph, remaining - 1, nvars, rng, full)
+    right = operator == OP_SQRT ? Int32(0) : _grow!(graph, remaining - 1, nvars, rng, full)
+    @inbounds graph.nodes[parent] = _op_record(graph, operator, left, right)
+    return parent
 end
 
 _check_depth(depth::Integer) = depth >= 0 || throw(ArgumentError("La profundidad debe ser >= 0"))
@@ -798,105 +804,107 @@ function grow_full(depth::Integer, no_variables::Integer, rng::AbstractRNG;
 end
 
 "Nodos esperados de grow_full(depth): sum 1.8^k (operador binario 4/5, sqrt 1/5)."
-_expected_full_size(depth::Integer) = sum(1.8^k for k in 0:depth)
+_expected_full_size(depth::Integer) = sum(1.8^level for level in 0:depth)
 
 # ---------------------------------------------------------------------------
 # Navegacion y copia de camino
 # ---------------------------------------------------------------------------
 "k-esimo nodo en PREORDEN (1 = raiz; luego subarbol izquierdo y derecho, como A) y su profundidad."
-function _node_at(nodes::Vector{NodeRec}, root::Int32, k::Int)
-    n = root
+function _node_at(nodes::Vector{NodeRec}, root::Int32, position::Int)
+    node = root
     depth = 0
-    while k > 1
-        r = @inbounds nodes[n]
-        k -= 1
-        left_size = Int(@inbounds(nodes[r.left]).size)
-        if k <= left_size
-            n = r.left
+    while position > 1
+        record = @inbounds nodes[node]
+        position -= 1
+        left_size = Int(@inbounds(nodes[record.left]).size)
+        if position <= left_size
+            node = record.left
         else
-            k -= left_size
-            n = r.right
+            position -= left_size
+            node = record.right
         end
         depth += 1
     end
-    return n, depth
+    return node, depth
 end
 
-"Arbol igual a `n` con el k-esimo nodo (preorden) reemplazado por `sub`. Solo crea el camino."
-function _replace!(g::Graph, n::Int32, k::Int, sub::Int32)::Int32
-    k == 1 && return sub
-    r = @inbounds g.nodes[n]
-    k -= 1
-    left_size = Int(@inbounds(g.nodes[r.left]).size)
-    if k <= left_size
-        new_left = _replace!(g, r.left, k, sub)
-        return _push!(g, _op_record(g, r.kind, new_left, r.right))
+"Arbol igual a `node` con el nodo numero `position` (preorden) cambiado por `replacement`. Solo crea el camino."
+function _replace!(graph::Graph, node::Int32, position::Int, replacement::Int32)::Int32
+    position == 1 && return replacement
+    record = @inbounds graph.nodes[node]
+    position -= 1
+    left_size = Int(@inbounds(graph.nodes[record.left]).size)
+    if position <= left_size
+        new_left = _replace!(graph, record.left, position, replacement)
+        return _push!(graph, _op_record(graph, record.kind, new_left, record.right))
     end
-    new_right = _replace!(g, r.right, k - left_size, sub)
-    return _push!(g, _op_record(g, r.kind, r.left, new_right))
+    new_right = _replace!(graph, record.right, position - left_size, replacement)
+    return _push!(graph, _op_record(graph, record.kind, record.left, new_right))
 end
 
 # ---------------------------------------------------------------------------
 # Operadores geneticos (mismo consumo del generador que A)
 # ---------------------------------------------------------------------------
 "Intercambia un subarbol de cada padre. Los padres no cambian (sus nodos son inmutables)."
-function crossover(a::Tree, b::Tree, rng::AbstractRNG)
-    g = _same_graph(a, b)
-    i = rand(rng, 1:node_count(a))
-    j = rand(rng, 1:node_count(b))
-    sub_a, _ = _node_at(g.nodes, a.i, i)
-    sub_b, _ = _node_at(g.nodes, b.i, j)
-    return Tree(g, _replace!(g, a.i, i, sub_b)), Tree(g, _replace!(g, b.i, j, sub_a))
+function crossover(parent_a::Tree, parent_b::Tree, rng::AbstractRNG)
+    graph = _same_graph(parent_a, parent_b)
+    point_a = rand(rng, 1:node_count(parent_a))
+    point_b = rand(rng, 1:node_count(parent_b))
+    sub_a, _ = _node_at(graph.nodes, parent_a.root, point_a)
+    sub_b, _ = _node_at(graph.nodes, parent_b.root, point_b)
+    return Tree(graph, _replace!(graph, parent_a.root, point_a, sub_b)),
+           Tree(graph, _replace!(graph, parent_b.root, point_b, sub_a))
 end
 
 "Reemplaza un subarbol por uno nuevo de grow_random."
 function mutation(parent::Tree, no_variables::Integer, rng::AbstractRNG,
                   new_subtree_max_depth::Integer=3)
     _check_depth(new_subtree_max_depth)
-    g = parent.g
-    replacement = _grow!(g, rand(rng, 0:Int(new_subtree_max_depth)), Int(no_variables), rng, false)
-    k = rand(rng, 1:node_count(parent))
-    return Tree(g, _replace!(g, parent.i, k, replacement))
+    graph = parent.graph
+    replacement = _grow!(graph, rand(rng, 0:Int(new_subtree_max_depth)), Int(no_variables), rng, false)
+    point = rand(rng, 1:node_count(parent))
+    return Tree(graph, _replace!(graph, parent.root, point, replacement))
 end
 
 "Dos subarboles son iguales: misma forma, mismos operadores, mismas variables y constantes con los mismos bits."
-function _same_subtree(nodes::Vector{NodeRec}, x::Int32, y::Int32)::Bool
-    x == y && return true
-    a = @inbounds nodes[x]
-    b = @inbounds nodes[y]
-    (a.kind == b.kind && a.size == b.size) || return false
-    a.kind == K_CONST && return reinterpret(UInt64, a.value) == reinterpret(UInt64, b.value)
-    a.kind == K_VAR && return a.left == b.left
-    _same_subtree(nodes, a.left, b.left) || return false
-    return a.right == 0 || _same_subtree(nodes, a.right, b.right)
+function _same_subtree(nodes::Vector{NodeRec}, node_x::Int32, node_y::Int32)::Bool
+    node_x == node_y && return true
+    record_x = @inbounds nodes[node_x]
+    record_y = @inbounds nodes[node_y]
+    (record_x.kind == record_y.kind && record_x.size == record_y.size) || return false
+    record_x.kind == K_CONST && return reinterpret(UInt64, record_x.value) == reinterpret(UInt64, record_y.value)
+    record_x.kind == K_VAR && return record_x.left == record_y.left
+    _same_subtree(nodes, record_x.left, record_y.left) || return false
+    return record_x.right == 0 || _same_subtree(nodes, record_x.right, record_y.right)
 end
 
 # Crossover protegido que ademas, con detect = true, avisa si un hijo es copia exacta de un
 # padre (COPY_PARENTS o COPY_SWAPPED) y en ese caso devuelve los padres mismos, sin crear
 # nodos. Solo compara: consume el generador igual y los hijos son los mismos arboles.
-function _protected_crossover(a::Tree, b::Tree, max_depth::Integer, rng::AbstractRNG,
+function _protected_crossover(parent_a::Tree, parent_b::Tree, max_depth::Integer, rng::AbstractRNG,
                               detect::Bool)
     _check_depth(max_depth)
-    (tree_depth(a) > max_depth || tree_depth(b) > max_depth) &&
+    (tree_depth(parent_a) > max_depth || tree_depth(parent_b) > max_depth) &&
         throw(ArgumentError("Un padre supera max_depth"))
-    g = _same_graph(a, b)
-    nodes = g.nodes
-    size_a, size_b = node_count(a), node_count(b)
+    graph = _same_graph(parent_a, parent_b)
+    nodes = graph.nodes
+    size_a, size_b = node_count(parent_a), node_count(parent_b)
     for _ in 1:PROTECTED_ATTEMPTS
-        i = rand(rng, 1:size_a)
-        j = rand(rng, 1:size_b)
-        sub_a, depth_a = _node_at(nodes, a.i, i)
-        sub_b, depth_b = _node_at(nodes, b.i, j)
+        point_a = rand(rng, 1:size_a)
+        point_b = rand(rng, 1:size_b)
+        sub_a, depth_a = _node_at(nodes, parent_a.root, point_a)
+        sub_b, depth_b = _node_at(nodes, parent_b.root, point_b)
         if depth_a + Int(@inbounds(nodes[sub_b]).height) <= max_depth &&
            depth_b + Int(@inbounds(nodes[sub_a]).height) <= max_depth
             if detect
-                (i == 1 && j == 1) && return (b, a, COPY_SWAPPED)
-                _same_subtree(nodes, sub_a, sub_b) && return (a, b, COPY_PARENTS)
+                (point_a == 1 && point_b == 1) && return (parent_b, parent_a, COPY_SWAPPED)
+                _same_subtree(nodes, sub_a, sub_b) && return (parent_a, parent_b, COPY_PARENTS)
             end
-            return (Tree(g, _replace!(g, a.i, i, sub_b)), Tree(g, _replace!(g, b.i, j, sub_a)), COPY_NONE)
+            return (Tree(graph, _replace!(graph, parent_a.root, point_a, sub_b)),
+                    Tree(graph, _replace!(graph, parent_b.root, point_b, sub_a)), COPY_NONE)
         end
     end
-    return (b, a, detect ? COPY_SWAPPED : COPY_NONE)
+    return (parent_b, parent_a, detect ? COPY_SWAPPED : COPY_NONE)
 end
 
 """
@@ -904,9 +912,9 @@ Crossover cuyos hijos no superan max_depth: el intercambio i <-> j es valido si
 prof_A(i) + altura_B(j) <= max y prof_B(j) + altura_A(i) <= max (misma regla que A
 y B: 128 intentos y, si ninguno sirve, intercambio de raices).
 """
-function depth_protected_crossover(a::Tree, b::Tree, max_depth::Integer, rng::AbstractRNG)
-    c1, c2, _ = _protected_crossover(a, b, max_depth, rng, false)
-    return c1, c2
+function depth_protected_crossover(parent_a::Tree, parent_b::Tree, max_depth::Integer, rng::AbstractRNG)
+    child1, child2, _ = _protected_crossover(parent_a, parent_b, max_depth, rng, false)
+    return child1, child2
 end
 
 # Mutacion protegida que, con detect = true, avisa si el subarbol nuevo es igual al que
@@ -915,13 +923,13 @@ function _protected_mutation(parent::Tree, no_variables::Integer, max_depth::Int
                              rng::AbstractRNG, detect::Bool)
     _check_depth(max_depth)
     tree_depth(parent) > max_depth && throw(ArgumentError("El padre supera max_depth"))
-    g = parent.g
-    k = rand(rng, 1:node_count(parent))
-    old, depth = _node_at(g.nodes, parent.i, k)
-    budget = Int(max_depth) - depth
-    replacement = _grow!(g, rand(rng, 0:budget), Int(no_variables), rng, false)
-    (detect && _same_subtree(g.nodes, old, replacement)) && return (parent, true)
-    return (Tree(g, _replace!(g, parent.i, k, replacement)), false)
+    graph = parent.graph
+    point = rand(rng, 1:node_count(parent))
+    old_subtree, point_depth = _node_at(graph.nodes, parent.root, point)
+    budget = Int(max_depth) - point_depth
+    replacement = _grow!(graph, rand(rng, 0:budget), Int(no_variables), rng, false)
+    (detect && _same_subtree(graph.nodes, old_subtree, replacement)) && return (parent, true)
+    return (Tree(graph, _replace!(graph, parent.root, point, replacement)), false)
 end
 
 "Mutacion cuyo subarbol nuevo cabe en el presupuesto de profundidad restante."
@@ -960,42 +968,42 @@ struct Individual
     tree::Int32  # raiz dentro del grafo de la corrida
 end
 
-_score(ind::Individual) = ind.score
+_score(individual::Individual) = individual.score
 
-# Monticulo de maximos con los `cap` mejores MSE de los hijos ya evaluados. h[1] es el
+# Monticulo de maximos con los `cap` mejores MSE de los hijos ya evaluados. heap[1] es el
 # (cap)-esimo mejor: solo puede bajar conforme llegan hijos.
-function _record_best!(h::Vector{Float64}, s::Float64, cap::Int)
-    if length(h) < cap
-        push!(h, s)
-        k = length(h)
-        @inbounds while k > 1
-            parent = k >> 1
-            h[parent] >= h[k] && break
-            h[parent], h[k] = h[k], h[parent]
-            k = parent
+function _record_best!(heap::Vector{Float64}, score::Float64, cap::Int)
+    if length(heap) < cap
+        push!(heap, score)
+        position = length(heap)
+        @inbounds while position > 1
+            parent = position >> 1
+            heap[parent] >= heap[position] && break
+            heap[parent], heap[position] = heap[position], heap[parent]
+            position = parent
         end
-    elseif s < h[1]
-        h[1] = s
-        n = length(h)
-        k = 1
+    elseif score < heap[1]
+        heap[1] = score
+        heap_size = length(heap)
+        position = 1
         @inbounds while true
-            c = 2k
-            c > n && break
-            (c < n && h[c + 1] > h[c]) && (c += 1)
-            h[k] >= h[c] && break
-            h[k], h[c] = h[c], h[k]
-            k = c
+            child = 2position
+            child > heap_size && break
+            (child < heap_size && heap[child + 1] > heap[child]) && (child += 1)
+            heap[position] >= heap[child] && break
+            heap[position], heap[child] = heap[child], heap[position]
+            position = child
         end
     end
-    return h
+    return heap
 end
 
-function _score_child!(heap::Vector{Float64}, t::Tree, data::Dataset, S::Int, half::Int,
-                       early_cut::Bool, reuse::Int)
+function _score_child!(heap::Vector{Float64}, tree::Tree, data::Dataset, cache_min_size::Int, half::Int,
+                       early_cut::Bool, reuse_min_size::Int)
     cut = (early_cut && length(heap) == half) ? @inbounds(heap[1]) : Inf
-    s = fitness(t, data, S; cut=cut, reuse_min_size=reuse)
-    _record_best!(heap, s, half)
-    return s
+    score = fitness(tree, data, cache_min_size; cut=cut, reuse_min_size=reuse_min_size)
+    _record_best!(heap, score, half)
+    return score
 end
 
 # Hijo que es copia exacta de un padre: su MSE es el del padre, sin evaluar las filas. Se
@@ -1003,102 +1011,106 @@ end
 # +Inf justo cuando el MSE pasa del corte.
 function _score_copy!(heap::Vector{Float64}, parent_mse::Float64, half::Int, early_cut::Bool)
     cut = (early_cut && length(heap) == half) ? @inbounds(heap[1]) : Inf
-    s = parent_mse > cut ? Inf : parent_mse
-    _record_best!(heap, s, half)
-    return s
+    score = parent_mse > cut ? Inf : parent_mse
+    _record_best!(heap, score, half)
+    return score
 end
 
 # Copia los arboles vivos (y su cache completo) a un grafo nuevo, conservando lo que
 # comparten. Se usa en corridas largas para que la memoria no crezca sin limite.
-function _compact(g::Graph, population::Vector{Individual}, data::Dataset)
-    newg = _track!(Graph())
-    map = zeros(Int32, length(g.nodes))
+function _compact(old_graph::Graph, population::Vector{Individual}, data::Dataset)
+    new_graph = _track!(Graph())
+    new_index_of = zeros(Int32, length(old_graph.nodes))
     rows = nrows(data)
-    id = Int32(data.id)
-    for k in eachindex(population)
-        ind = population[k]
-        population[k] = Individual(ind.score, _copy_into!(newg, g, ind.tree, map, rows, id))
+    dataset_id = Int32(data.id)
+    for position in eachindex(population)
+        individual = population[position]
+        new_root = _copy_into!(new_graph, old_graph, individual.tree, new_index_of, rows, dataset_id)
+        population[position] = Individual(individual.score, new_root)
     end
-    return newg
+    return new_graph
 end
 
-function _copy_into!(newg::Graph, g::Graph, n::Int32, map::Vector{Int32}, rows::Int, id::Int32)::Int32
-    m = map[n]
-    m != 0 && return m
-    r = g.nodes[n]
-    if r.kind == K_CONST
-        m = const_node(newg, r.value)
-    elseif r.kind == K_VAR
-        m = var_node(newg, r.left)
+function _copy_into!(new_graph::Graph, old_graph::Graph, node::Int32, new_index_of::Vector{Int32},
+                     rows::Int, dataset_id::Int32)::Int32
+    new_node = new_index_of[node]
+    new_node != 0 && return new_node
+    record = old_graph.nodes[node]
+    if record.kind == K_CONST
+        new_node = const_node(new_graph, record.value)
+    elseif record.kind == K_VAR
+        new_node = var_node(new_graph, record.left)
     else
-        m = _push!(newg, r)  # reservado en preorden; los hijos se corrigen abajo
-        l = _copy_into!(newg, g, r.left, map, rows, id)
-        rr = r.right == 0 ? Int32(0) : _copy_into!(newg, g, r.right, map, rows, id)
-        newg.nodes[m] = NodeRec(l, rr, r.size, r.height, r.kind, r.flags, r.value)
-        if g.cache_id[n] == id
-            newg.cache_off[m] = _new_slot!(newg, rows)
-            dst, dstart = _cache_ref(newg, m)
-            src, sstart = _cache_ref(g, n)
-            copyto!(dst, dstart + 1, src, sstart + 1, rows)
-            newg.cache_id[m] = id
+        new_node = _push!(new_graph, record)  # reservado en preorden; los hijos se corrigen abajo
+        new_left = _copy_into!(new_graph, old_graph, record.left, new_index_of, rows, dataset_id)
+        new_right = record.right == 0 ? Int32(0) :
+                    _copy_into!(new_graph, old_graph, record.right, new_index_of, rows, dataset_id)
+        new_graph.nodes[new_node] = NodeRec(new_left, new_right, record.size, record.height,
+                                            record.kind, record.flags, record.value)
+        if old_graph.cache_id[node] == dataset_id
+            new_graph.cache_off[new_node] = _new_slot!(new_graph, rows)
+            new_block, new_start = _cache_ref(new_graph, new_node)
+            old_block, old_start = _cache_ref(old_graph, node)
+            copyto!(new_block, new_start + 1, old_block, old_start + 1, rows)
+            new_graph.cache_id[new_node] = dataset_id
         end
     end
-    map[n] = m
-    return m
+    new_index_of[node] = new_node
+    return new_node
 end
 ##¡full_gp
 function full_gp(data::Dataset, options::GPOptions)
-    N = options.population_size
+    population_size = options.population_size
     nvariables(data) > 0 || throw(ArgumentError("Se necesita un dataset con variables"))
-    (N >= 4 && N % 4 == 0) ||
+    (population_size >= 4 && population_size % 4 == 0) ||
         throw(ArgumentError("population_size debe ser multiplo de 4 y >= 4"))
     _check_depth(options.max_depth)
     options.generations >= 0 || throw(ArgumentError("generations debe ser >= 0"))
     rng = Xoshiro(options.seed)
     nvars, max_depth = nvariables(data), options.max_depth
-    S = options.cache_min_size > 0 ? options.cache_min_size :
-        auto_cache_min_size(N, max_depth, nrows(data), options.cache_mb)
-    half = N ÷ 2
+    cache_min_size = options.cache_min_size > 0 ? options.cache_min_size :
+        auto_cache_min_size(population_size, max_depth, nrows(data), options.cache_mb)
+    half = population_size ÷ 2
     # Grafo propio de la corrida; se reserva memoria para que no se copie al crecer.
-    g = _track!(Graph())
-    expected = ceil(Int, 1.1 * N * _expected_full_size(max_depth)) +
-               options.generations * N * (2 * max_depth + 16) + 1024
-    sizehint!(g.nodes, expected)
-    sizehint!(g.cache_id, expected)
-    sizehint!(g.cache_off, expected)
+    graph = _track!(Graph())
+    expected = ceil(Int, 1.1 * population_size * _expected_full_size(max_depth)) +
+               options.generations * population_size * (2 * max_depth + 16) + 1024
+    sizehint!(graph.nodes, expected)
+    sizehint!(graph.cache_id, expected)
+    sizehint!(graph.cache_off, expected)
     # Corridas largas: compactar cuando el cache ocupa el doble del presupuesto.
     compact_values = options.cache_mb > 0 ? 2 * options.cache_mb * 2^20 ÷ 8 : typemax(Int)
 
     population = Individual[]
-    sizehint!(population, N)
-    for _ in 1:N
-        root = _grow!(g, max_depth, nvars, rng, true)
-        push!(population, Individual(fitness(Tree(g, root), data, S;
+    sizehint!(population, population_size)
+    for _ in 1:population_size
+        root = _grow!(graph, max_depth, nvars, rng, true)
+        push!(population, Individual(fitness(Tree(graph, root), data, cache_min_size;
                                              reuse_min_size=options.reuse_min_size), root))
     end
 
     history = Float64[]
-    pool = Vector{Int32}(undef, N)
-    pool_score = Vector{Float64}(undef, N)  # MSE de cada ganador del torneo
+    pool = Vector{Int32}(undef, population_size)
+    pool_score = Vector{Float64}(undef, population_size)  # MSE de cada ganador del torneo
     offspring = Individual[]
-    sizehint!(offspring, N)
+    sizehint!(offspring, population_size)
     heap = Float64[]
     sizehint!(heap, half)
-    children = Vector{Int32}(undef, N)        # hijos en orden de creacion
-    parent_score = Vector{Float64}(undef, N)  # MSE del padre del que hereda la raiz
-    child_score = Vector{Float64}(undef, N)
-    copy_score = Vector{Float64}(undef, N)    # MSE del padre si el hijo es su copia (NaN = evaluar)
+    children = Vector{Int32}(undef, population_size)        # hijos en orden de creacion
+    parent_score = Vector{Float64}(undef, population_size)  # MSE del padre del que hereda la raiz
+    child_score = Vector{Float64}(undef, population_size)
+    copy_score = Vector{Float64}(undef, population_size)    # MSE del padre si el hijo es su copia (NaN = evaluar)
     detect = options.skip_duplicates
-    evaluation_order = Vector{Int}(undef, N)
+    evaluation_order = Vector{Int}(undef, population_size)
     for generation in 0:options.generations
         push!(history, minimum(_score, population))
         options.on_generation === nothing || options.on_generation(generation, history[end])
         generation == options.generations && break
 
-        for i in 1:N  # torneo binario repetido
-            a = population[rand(rng, 1:N)]
-            b = population[rand(rng, 1:N)]
-            winner = a.score <= b.score ? a : b
+        for i in 1:population_size  # torneo binario repetido
+            contender_a = population[rand(rng, 1:population_size)]
+            contender_b = population[rand(rng, 1:population_size)]
+            winner = contender_a.score <= contender_b.score ? contender_a : contender_b
             pool[i] = winner.tree
             pool_score[i] = winner.score
         end
@@ -1109,43 +1121,44 @@ function full_gp(data::Dataset, options::GPOptions)
         # de ningun sobreviviente ni el orden de creacion (que decide los empates).
         empty!(offspring)
         empty!(heap)
-        k = 0
-        for _ in 1:(N ÷ 4)  # N/2 hijos por crossover
-            j1 = rand(rng, 1:N)
-            j2 = rand(rng, 1:N)
-            c1, c2, copied = _protected_crossover(Tree(g, pool[j1]), Tree(g, pool[j2]), max_depth,
-                                                  rng, detect)
-            k += 1
-            children[k] = c1.i
-            parent_score[k] = pool_score[j1]  # c1 conserva la raiz de p1
-            copy_score[k] = copied == COPY_PARENTS ? pool_score[j1] :
-                            copied == COPY_SWAPPED ? pool_score[j2] : NaN
-            k += 1
-            children[k] = c2.i
-            parent_score[k] = pool_score[j2]
-            copy_score[k] = copied == COPY_PARENTS ? pool_score[j2] :
-                            copied == COPY_SWAPPED ? pool_score[j1] : NaN
+        child_count = 0
+        for _ in 1:(population_size ÷ 4)  # N/2 hijos por crossover
+            parent_slot1 = rand(rng, 1:population_size)
+            parent_slot2 = rand(rng, 1:population_size)
+            child1, child2, copy_kind = _protected_crossover(Tree(graph, pool[parent_slot1]),
+                                                             Tree(graph, pool[parent_slot2]), max_depth,
+                                                             rng, detect)
+            child_count += 1
+            children[child_count] = child1.root
+            parent_score[child_count] = pool_score[parent_slot1]  # child1 conserva la raiz de su primer padre
+            copy_score[child_count] = copy_kind == COPY_PARENTS ? pool_score[parent_slot1] :
+                                      copy_kind == COPY_SWAPPED ? pool_score[parent_slot2] : NaN
+            child_count += 1
+            children[child_count] = child2.root
+            parent_score[child_count] = pool_score[parent_slot2]
+            copy_score[child_count] = copy_kind == COPY_PARENTS ? pool_score[parent_slot2] :
+                                      copy_kind == COPY_SWAPPED ? pool_score[parent_slot1] : NaN
         end
-        for _ in 1:(N ÷ 2)  # N/2 hijos por mutacion
-            j = rand(rng, 1:N)
-            m, same = _protected_mutation(Tree(g, pool[j]), nvars, max_depth, rng, detect)
-            k += 1
-            children[k] = m.i
-            parent_score[k] = pool_score[j]
-            copy_score[k] = same ? pool_score[j] : NaN
+        for _ in 1:(population_size ÷ 2)  # N/2 hijos por mutacion
+            parent_slot = rand(rng, 1:population_size)
+            mutant, is_copy = _protected_mutation(Tree(graph, pool[parent_slot]), nvars, max_depth, rng, detect)
+            child_count += 1
+            children[child_count] = mutant.root
+            parent_score[child_count] = pool_score[parent_slot]
+            copy_score[child_count] = is_copy ? pool_score[parent_slot] : NaN
         end
         if options.order_by_parent
             sortperm!(evaluation_order, parent_score; alg=MergeSort)  # estable
         else
-            evaluation_order .= 1:N  # orden de creacion
+            evaluation_order .= 1:population_size  # orden de creacion
         end
         for i in evaluation_order
             child_score[i] = isnan(copy_score[i]) ?
-                _score_child!(heap, Tree(g, children[i]), data, S, half, options.early_cut,
+                _score_child!(heap, Tree(graph, children[i]), data, cache_min_size, half, options.early_cut,
                               options.reuse_min_size) :
                 _score_copy!(heap, copy_score[i], half, options.early_cut)
         end
-        for i in 1:N
+        for i in 1:population_size
             push!(offspring, Individual(child_score[i], children[i]))
         end
 
@@ -1153,12 +1166,12 @@ function full_gp(data::Dataset, options::GPOptions)
         sort!(population; by=_score, alg=MergeSort)
         sort!(offspring; by=_score, alg=MergeSort)
         population = vcat(population[1:half], offspring[1:half])
-        if g.cache_values > compact_values
-            g = _compact(g, population, data)
+        if graph.cache_values > compact_values
+            graph = _compact(graph, population, data)
         end
     end
     best = population[argmin(map(_score, population))]
-    return GPResult(Tree(g, best.tree), best.score, history)
+    return GPResult(Tree(graph, best.tree), best.score, history)
 end
 
 # ---------------------------------------------------------------------------
@@ -1192,31 +1205,31 @@ function benchmark_crossover(trees::Integer, depth::Integer, no_variables::Integ
     parents = Tuple{Int32, Int32}[]
     offset = 0
     while offset < pairs
-        count = min(per_batch, pairs - offset)
+        pairs_in_batch = min(per_batch, pairs - offset)
         empty!(parents)
         # Grafo nuevo por tanda: la tanda anterior se libera (fuera del cronometro).
-        g = Graph()
-        sizehint!(g.nodes, ceil(Int, 2.1 * count * _expected_full_size(depth)) +
+        graph = Graph()
+        sizehint!(graph.nodes, ceil(Int, 2.1 * pairs_in_batch * _expected_full_size(depth)) +
                            2 * CHILDREN_CHUNK * (depth + 2) + 1024)
-        for _ in 1:count
-            p1 = _grow!(g, Int(depth), Int(no_variables), rng, true)
-            p2 = _grow!(g, Int(depth), Int(no_variables), rng, true)
-            total_nodes += Int(g.nodes[p1].size) + Int(g.nodes[p2].size)
-            push!(parents, (p1, p2))
+        for _ in 1:pairs_in_batch
+            parent1 = _grow!(graph, Int(depth), Int(no_variables), rng, true)
+            parent2 = _grow!(graph, Int(depth), Int(no_variables), rng, true)
+            total_nodes += Int(graph.nodes[parent1].size) + Int(graph.nodes[parent2].size)
+            push!(parents, (parent1, parent2))
         end
         GC.gc()  # fuera del cronometro
-        mark = length(g.nodes)
-        for start in 1:CHILDREN_CHUNK:count
-            stop = min(count, start + CHILDREN_CHUNK - 1)
-            t0 = time_ns()
-            for i in start:stop
-                p1, p2 = @inbounds parents[i]
-                crossover(Tree(g, p1), Tree(g, p2), rng)
+        mark = length(graph.nodes)
+        for chunk_start in 1:CHILDREN_CHUNK:pairs_in_batch
+            chunk_stop = min(pairs_in_batch, chunk_start + CHILDREN_CHUNK - 1)
+            start_ns = time_ns()
+            for pair in chunk_start:chunk_stop
+                parent1, parent2 = @inbounds parents[pair]
+                crossover(Tree(graph, parent1), Tree(graph, parent2), rng)
             end
-            measured += (time_ns() - t0) / 1e9
-            _truncate!(g, mark)  # hijos soltados fuera del cronometro
+            measured += (time_ns() - start_ns) / 1e9
+            _truncate!(graph, mark)  # hijos soltados fuera del cronometro
         end
-        offset += count
+        offset += pairs_in_batch
     end
     return CrossoverTiming(depth, trees, 2 * per_batch, pairs, measured, measured / pairs,
                            total_nodes / trees)
@@ -1225,18 +1238,18 @@ end
 # ---------------------------------------------------------------------------
 # Pruebas
 # ---------------------------------------------------------------------------
-function _throws(f)
+function _throws(action)
     try
-        f()
+        action()
         return false
-    catch err
-        return err isa ArgumentError
+    catch caught
+        return caught isa ArgumentError
     end
 end
 
-function _throws_any(f)
+function _throws_any(action)
     try
-        f()
+        action()
         return false
     catch
         return true
@@ -1244,50 +1257,50 @@ function _throws_any(f)
 end
 
 # Metadatos guardados == recalculados, en todo el subarbol.
-function _metadata_ok(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return r.size == 1 && r.height == 0
-    L = g.nodes[r.left]
-    size = 1 + Int(L.size)
-    height = Int(L.height)
-    maxv = _maxvar(L)
-    isc = _isconst(L)
-    if r.right != 0
-        R = g.nodes[r.right]
-        size += Int(R.size)
-        height = max(height, Int(R.height))
-        maxv = max(maxv, _maxvar(R))
-        isc &= _isconst(R)
+function _metadata_ok(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return record.size == 1 && record.height == 0
+    left_record = graph.nodes[record.left]
+    size = 1 + Int(left_record.size)
+    height = Int(left_record.height)
+    max_variable = _maxvar(left_record)
+    is_constant = _isconst(left_record)
+    if record.right != 0
+        right_record = graph.nodes[record.right]
+        size += Int(right_record.size)
+        height = max(height, Int(right_record.height))
+        max_variable = max(max_variable, _maxvar(right_record))
+        is_constant &= _isconst(right_record)
     end
-    folded = (r.flags & FOLDED) != 0
-    ok = r.size == size && r.height == height + 1 && folded == isc &&
-         (folded || _maxvar(r) == maxv)
-    return ok && _metadata_ok(g, r.left) && (r.right == 0 || _metadata_ok(g, r.right))
+    folded = (record.flags & FOLDED) != 0
+    ok = record.size == size && record.height == height + 1 && folded == is_constant &&
+         (folded || _maxvar(record) == max_variable)
+    return ok && _metadata_ok(graph, record.left) && (record.right == 0 || _metadata_ok(graph, record.right))
 end
-_metadata_ok(t::Tree) = _metadata_ok(t.g, t.i)
+_metadata_ok(tree::Tree) = _metadata_ok(tree.graph, tree.root)
 
-function _count_nodes(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return 1
-    return 1 + _count_nodes(g, r.left) + (r.right == 0 ? 0 : _count_nodes(g, r.right))
+function _count_nodes(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return 1
+    return 1 + _count_nodes(graph, record.left) + (record.right == 0 ? 0 : _count_nodes(graph, record.right))
 end
 
-function _leaf_depths(g::Graph, n::Int32, d, out)
-    r = g.nodes[n]
-    if r.kind <= K_VAR
-        push!(out, d)
+function _leaf_depths(graph::Graph, node::Int32, depth, out)
+    record = graph.nodes[node]
+    if record.kind <= K_VAR
+        push!(out, depth)
     else
-        _leaf_depths(g, r.left, d + 1, out)
-        r.right == 0 || _leaf_depths(g, r.right, d + 1, out)
+        _leaf_depths(graph, record.left, depth + 1, out)
+        record.right == 0 || _leaf_depths(graph, record.right, depth + 1, out)
     end
     return out
 end
 
 function _reference_mse(tree, xs, ys)
     total = 0.0
-    for r in eachindex(ys)
-        d = ys[r] - eval_row(tree, xs[r])
-        total += d * d
+    for row_index in eachindex(ys)
+        difference = ys[row_index] - eval_row(tree, xs[row_index])
+        total += difference * difference
         isfinite(total) || return Inf
     end
     return total / length(ys)
@@ -1295,25 +1308,25 @@ end
 
 # Cada subarbol plegado vale, bit a bit, lo mismo que recorrerlo; y esta plegado si y
 # solo si no tiene variables.
-function _folding_ok(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return true
-    sub = Tree(g, n)
-    folded = (r.flags & FOLDED) != 0
-    folded == !occursin('x', expression(sub)) || return false
-    folded && !(r.value === eval_row(sub, Float64[])) && return false
-    return _folding_ok(g, r.left) && (r.right == 0 || _folding_ok(g, r.right))
+function _folding_ok(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return true
+    subtree = Tree(graph, node)
+    folded = (record.flags & FOLDED) != 0
+    folded == !occursin('x', expression(subtree)) || return false
+    folded && !(record.value === eval_row(subtree, Float64[])) && return false
+    return _folding_ok(graph, record.left) && (record.right == 0 || _folding_ok(graph, record.right))
 end
 
 # Los operadores de un arbol nuevo estan en preorden: cada operador va despues de su
 # padre y su hijo izquierdo (si no es una variable compartida) va justo despues de el.
-function _preorder_ok(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return true
-    L = g.nodes[r.left]
-    (L.kind == K_VAR || r.left == n + 1) || return false
-    r.right == 0 || g.nodes[r.right].kind == K_VAR || r.right > r.left || return false
-    return _preorder_ok(g, r.left) && (r.right == 0 || _preorder_ok(g, r.right))
+function _preorder_ok(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return true
+    left_record = graph.nodes[record.left]
+    (left_record.kind == K_VAR || record.left == node + 1) || return false
+    record.right == 0 || graph.nodes[record.right].kind == K_VAR || record.right > record.left || return false
+    return _preorder_ok(graph, record.left) && (record.right == 0 || _preorder_ok(graph, record.right))
 end
 
 function run_tests(; verbose::Bool=false)
@@ -1368,18 +1381,18 @@ function run_tests(; verbose::Bool=false)
         rnd = grow_random(depth, nvars, rng)
         check(tree_depth(full) == depth && _metadata_ok(full), "grow_full profundidad exacta")
         check(tree_depth(rnd) <= depth && _metadata_ok(rnd), "grow_random profundidad maxima")
-        check(node_count(full) == _count_nodes(g, full.i), "tamano guardado = tamano real")
-        check(_preorder_ok(g, full.i) && _preorder_ok(g, rnd.i), "arboles nuevos en preorden")
+        check(node_count(full) == _count_nodes(g, full.root), "tamano guardado = tamano real")
+        check(_preorder_ok(g, full.root) && _preorder_ok(g, rnd.root), "arboles nuevos en preorden")
         back = parse_expression(expression(full, 17))
         check(expression(back, 17) == expression(full, 17), "expression(17) -> parse sin perdida")
     end
     deep6 = grow_full(6, 3, rng)
-    check(unique(_leaf_depths(g, deep6.i, 0, Int[])) == [6],
+    check(unique(_leaf_depths(g, deep6.root, 0, Int[])) == [6],
           "grow_full: TODAS las hojas a profundidad exacta")
 
     # --- Plegado de constantes ------------------------------------------------
     folded = parse_expression("((sqrt(0.25) + 0.1) * (x1 - (1 / 0)))")
-    fr = g.nodes[folded.i]
+    fr = g.nodes[folded.root]
     L, R = g.nodes[fr.left], g.nodes[fr.right]
     check((L.flags & FOLDED) != 0 && L.value === 0.6 && (fr.flags & FOLDED) == 0 &&
           (R.flags & FOLDED) == 0 && (g.nodes[R.right].flags & FOLDED) != 0 &&
@@ -1389,11 +1402,11 @@ function run_tests(; verbose::Bool=false)
     folding_ok = true
     for t in 1:300
         tree = grow_random(1 + t % 10, t % 4, rng)  # 0 variables = arbol solo de constantes
-        folding_ok &= _folding_ok(g, tree.i)
+        folding_ok &= _folding_ok(g, tree.root)
     end
     check(folding_ok, "cada subarbol constante vale lo mismo, bit a bit, que recorrerlo")
     big = parse_expression("((1e300 * 1e300) - (1e300 * 1e300))")  # Inf - Inf = NaN
-    check((g.nodes[big.i].flags & FOLDED) != 0 && isnan(g.nodes[big.i].value) &&
+    check((g.nodes[big.root].flags & FOLDED) != 0 && isnan(g.nodes[big.root].value) &&
           fitness(big, exact) == Inf, "constante no finita: MSE = +Inf como sin plegado")
 
     # --- Cache: mismo MSE bit a bit con y sin cache, en frio y en caliente ---
@@ -1485,7 +1498,7 @@ function run_tests(; verbose::Bool=false)
     nested = parse_expression("((x1 + x2) * (x2 - 0.5))"; graph=_track!(Graph()))
     fitness(nested, hard, 16; reuse_min_size=2)  # primera vez: solo se marcan
     empty!(TAPE)
-    _compile!(TAPE, nested.g, nested.i, Int32(hard.id), 16, 2)
+    _compile!(TAPE, nested.graph, nested.root, Int32(hard.id), 16, 2)
     check(count(op -> op.code == T_STORE, TAPE) == 1,
           "cache al reusarse: solo guarda el subarbol chico mas externo")
 
@@ -1535,23 +1548,23 @@ function run_tests(; verbose::Bool=false)
             ok &= expression(c1, 17) == expression(d1, 17) && expression(c2, 17) == expression(d2, 17)
             if copied == COPY_PARENTS
                 copies += 1
-                ok &= c1.i == p1.i && c2.i == p2.i
+                ok &= c1.root == p1.root && c2.root == p2.root
             elseif copied == COPY_SWAPPED
                 copies += 1
-                ok &= c1.i == p2.i && c2.i == p1.i
+                ok &= c1.root == p2.root && c2.root == p1.root
             end
             m, same = _protected_mutation(p1, 2, 4, r1, true)
             n = depth_protected_mutation(q1, 2, 4, r2)
             ok &= expression(m, 17) == expression(n, 17)
             if same
                 copies += 1
-                ok &= m.i == p1.i
+                ok &= m.root == p1.root
             end
         end
         ok &= rand(r1, UInt64) == rand(r2, UInt64)
         check(ok && copies > 0, "deteccion de hijos que copian a un padre")
     end
-    check(!_same_subtree(g.nodes, parse_expression("(x1 + 0)").i, parse_expression("(x1 + -0)").i),
+    check(!_same_subtree(g.nodes, parse_expression("(x1 + 0)").root, parse_expression("(x1 + -0)").root),
           "constantes iguales solo con los mismos bits")
 
     # --- GP completo --------------------------------------------------------

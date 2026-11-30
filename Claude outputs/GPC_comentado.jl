@@ -2,8 +2,9 @@
 #> GPC_comentado.jl - copia COMENTADA de GP_JL_C/src/GPC.jl (implementación C)
 #> ================================================================================
 #> Este archivo NO es parte del repositorio. El código es idéntico, línea por línea, al de
-#> GP_JL_C/src/GPC.jl (versión del 27 de noviembre de 2026: S = 2^(profundidad + 1) con
-#> operaciones vectoriales). Lo único que se agregó son comentarios.
+#> GP_JL_C/src/GPC.jl (versión del 30 de noviembre de 2026: plegado, lista postfija y
+#> operaciones vectoriales siempre activos; variables con nombres descriptivos). Lo único
+#> que se agregó son comentarios.
 #>
 #> Cómo distinguir los comentarios:
 #>   - Las líneas que empiezan con "#>" son las explicaciones agregadas en este archivo.
@@ -17,18 +18,18 @@
 #>    2. Representación: NodeRec (registro de 24 bytes), Graph (todos los árboles), Tree.
 #>    3. Lector del formato de texto "((x1 + 0.5) * sqrt(x2))".
 #>    4. Dataset y lectura del CSV.
-#>    5. Evaluación fila por fila con recursión y cache (_eval, _eval_small).
-#>    6. Evaluación con lista postfija: _compile!, _resolve_stores!, _run_tape.
-#>    7. Lista postfija con operaciones vectoriales de 64 filas (_run_tape_vector!).
-#>    8. fitness (elige el camino de evaluación) y auto_cache_min_size (elige S).
+#>    5. Evaluación de referencia recursiva (eval_row) y piezas del cache.
+#>    6. Lista postfija: _compile! (árbol -> lista) y _resolve_stores!.
+#>    7. Operaciones vectoriales de 64 filas sobre la lista (_run_tape_vector!).
+#>    8. fitness (el MSE) y auto_cache_min_size (elige S).
 #>    9. Generación de árboles (_grow!), navegación (_node_at) y copia de camino (_replace!).
 #>   10. Operadores genéticos protegidos y detección de hijos idénticos a un padre.
 #>   11. El GP completo (full_gp), el montículo del corte temprano y la compactación.
 #>   12. Benchmark de crossover y pruebas (run_tests).
 #>
 #> Glosario (palabras que se usan en todos los comentarios):
-#>   - nodo: un registro NodeRec. Se identifica por su ÍNDICE (Int32) dentro de g.nodes,
-#>     no por un puntero. "El nodo 57" = g.nodes[57].
+#>   - nodo: un registro NodeRec. Se identifica por su ÍNDICE (Int32) dentro de graph.nodes,
+#>     no por un puntero. "El nodo 57" = graph.nodes[57].
 #>   - tamaño (size): número de nodos del subárbol, contando al nodo. Una hoja tiene 1.
 #>   - altura (height): distancia del nodo a su hoja más lejana. Una hoja tiene 0.
 #>   - profundidad (depth): distancia del nodo a la raíz. La raíz tiene 0. La
@@ -61,7 +62,7 @@
 #>     -> quedarse con el mejor 50% de los padres y el mejor 50% de los hijos
 #>     -> compactar el grafo si el cache ya ocupa demasiada memoria
 #>
-#> Recorrido de una evaluación (fitness) con las opciones por omisión:
+#> Recorrido de una evaluación (fitness):
 #>   _compile! (árbol -> lista postfija) -> _resolve_stores! (reservar el cache a llenar)
 #>   -> para cada grupo de 64 filas: _run_tape_vector! (predicciones de esas 64 filas)
 #>      y sumar el error fila por fila, en orden, revisando el corte temprano
@@ -77,8 +78,9 @@ Programacion Genetica (GP) - Implementacion C (alternativa, no convencional), Ju
 Idea: TODA la poblacion vive en UN SOLO GRAFO guardado en arreglos, con subarboles
 compartidos y cache de resultados. Ambas cosas las aprobo el profesor ("compartir
 subarboles en vez de copiarlos" y "toda la poblacion en un solo grafo con cache de
-resultados"). El profesor aprobo evaluar con operaciones vectoriales: cada instruccion de
-la lista opera sobre un vector de 64 filas (--no-vector: fila por fila). Un solo hilo.
+resultados"). El profesor aprobo evaluar con operaciones vectoriales: el arbol se traduce
+a una lista postfija y cada instruccion de la lista opera sobre un vector de 64 filas.
+Un solo hilo.
 
 1. Un grafo en arreglos. Cada nodo es un registro de 24 bytes (`NodeRec`) dentro de un
    `Vector{NodeRec}`; sus hijos son INDICES de 32 bits, no punteros a objetos. Un arbol
@@ -94,14 +96,13 @@ la lista opera sobre un vector de 64 filas (--no-vector: fila por fila). Un solo
 3. Copia de camino. Un hijo de crossover o de mutacion crea solo los nodos del camino de
    la raiz al punto de corte (a lo mas uno por nivel); todo lo demas se comparte.
 
-4. Evaluacion con cache. Los nodos con tamano >= S guardan su resultado en
-   cada fila en un bloque grande de memoria. Un hijo comparte casi todo con sus padres
-   (ya evaluados): solo se calculan los nodos nuevos del camino y los subarboles pequenos
-   que cuelgan de el. Debajo de S se usa un evaluador sin cache y sin saltos para elegir
-   el operador (se calculan + - * / y se elige con `ifelse`).
+4. Evaluacion con cache. Los subarboles que se reusan guardan su resultado en cada fila
+   en un bloque grande de memoria. Un hijo comparte casi todo con sus padres (ya
+   evaluados): solo se calculan los nodos nuevos del camino y los subarboles pequenos que
+   cuelgan de el. La evaluacion es siempre con la lista postfija y operaciones vectoriales.
 
-5. Plegado de constantes. Un nodo cuyo subarbol no tiene variables guarda su valor al
-   crearse (mismas operaciones protegidas): la evaluacion lo lee sin recorrerlo.
+5. Plegado de constantes (siempre activo). Un nodo cuyo subarbol no tiene variables guarda
+   su valor al crearse (mismas operaciones protegidas): la evaluacion lo lee sin recorrerlo.
 
 6. Corte temprano exacto. Solo sobrevive el mejor 50% de los hijos; un hijo cuyo MSE
    parcial ya supera al (N/2)-esimo mejor deja de evaluarse (nunca sobreviviria).
@@ -169,7 +170,7 @@ const OP_SQRT = 0x06
 const RANDOM_OPS = (OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_SQRT)
 const BINARY_BY_CHAR = Dict('+' => OP_ADD, '-' => OP_SUB, '*' => OP_MUL, '/' => OP_DIV)
 #> FOLDED es un bit dentro del campo `flags` (un byte). Se prueba con
-#> `(r.flags & FOLDED) != 0`. Es la única bandera que existe; como ocupa un solo bit, en
+#> `(record.flags & FOLDED) != 0`. Es la única bandera que existe; como ocupa un solo bit, en
 #> el mismo byte caben otras 7 sin cambiar el tamaño del registro.
 const FOLDED = 0x01              # bandera: subarbol sin variables, valor ya calculado
 #> Códigos que devuelve _protected_crossover para decir si un hijo es una COPIA EXACTA de
@@ -201,42 +202,15 @@ _symbol(op::UInt8) = op == OP_ADD ? "+" : op == OP_SUB ? "-" : op == OP_MUL ? "*
 @inline protected_div(a::Float64, b::Float64) = a / (abs(b) < EPS ? EPS : b)
 @inline protected_sqrt(a::Float64) = sqrt(a < 0.0 ? 0.0 : a)
 
-#> `apply` decide el operador con comparaciones y saltos (`&& return`). Se usa donde se
-#> evalúa pocas veces: al plegar constantes al crear un nodo y en eval_row (la referencia).
-#> Para la evaluación masiva se usa apply_select, que no salta.
-"Operador binario con saltos (referencia, plegado y eval_row)."
+#> `apply` decide el operador con comparaciones y saltos (`&& return`). Se usa al plegar
+#> constantes al crear un nodo y en eval_row (la referencia). La evaluación del GP no lo
+#> usa: la lista postfija tiene un ciclo aparte para cada operador (_run_tape_vector!).
+"Operador binario (plegado de constantes y eval_row)."
 @inline function apply(op::UInt8, a::Float64, b::Float64)
     op == OP_ADD && return a + b
     op == OP_SUB && return a - b
     op == OP_MUL && return a * b
     return protected_div(a, b)
-end
-
-#> apply_select: por qué evitar saltos. El procesador intenta ADIVINAR hacia dónde va cada
-#> salto para no detenerse; en un árbol grande la secuencia de operadores (+, *, -, /...)
-#> parece aleatoria y adivina mal muy seguido. Cada fallo tira ~15-20 ciclos de trabajo.
-#> Calcular las cuatro operaciones y quedarse con una cuesta menos que esos fallos.
-#> `ifelse(cond, x, y)` evalúa x y y siempre y devuelve uno: se compila a una instrucción
-#> de selección (como un "if" sin salto). El resultado es idéntico a `apply` porque el
-#> valor elegido se calculó exactamente igual (la prueba "operador sin saltos idéntico al
-#> operador con saltos" lo revisa con Inf, NaN, ceros con signo y 10,000 pares al azar).
-#> Nunca se llama con OP_SQRT: la raíz se maneja aparte porque tiene un solo hijo.
-"""
-Operador binario SIN saltos: se calculan las cuatro operaciones y se elige una con
-`ifelse` (instruccion de seleccion, no un salto). En un arbol grande el procesador no
-puede adivinar la secuencia de operadores y cada fallo cuesta ~15-20 ciclos; calcular
-las cuatro cuesta menos. Mismas operaciones IEEE: resultado identico a `apply`.
-"""
-@inline function apply_select(op::UInt8, a::Float64, b::Float64)
-    #> Ejemplo con op = OP_MUL, a = 2, b = 3:
-    #>   d = 2 / 3                 (se calcula aunque no se use)
-    #>   r = ifelse(MUL == ADD, 5, -1) = -1     (resta)
-    #>   r = ifelse(MUL == MUL, 6, -1) = 6      (multiplicación)
-    #>   ifelse(MUL == DIV, d, 6)  = 6          resultado
-    d = a / ifelse(abs(b) < EPS, EPS, b)
-    r = ifelse(op == OP_ADD, a + b, a - b)
-    r = ifelse(op == OP_MUL, a * b, r)
-    return ifelse(op == OP_DIV, d, r)
 end
 
 #> Formatos de Printf ya construidos. Construir un Printf.Format a partir del texto es
@@ -250,11 +224,11 @@ const FMT17 = Printf.Format("%.17g")
 #> mismas constantes con el mismo texto. Con 17 cifras cualquier Float64 se puede volver a
 #> leer sin perder un solo bit (sirve para comparar árboles entre implementaciones).
 "Igual que `ostream << setprecision(p)` de C++ (formato %g). 17 digitos = sin perdida."
-function format_number(x::Float64, precision::Integer=8)
-    isnan(x) && return "nan"
-    isinf(x) && return x > 0 ? "inf" : "-inf"
-    fmt = precision == 8 ? FMT8 : precision == 17 ? FMT17 : Printf.Format("%.$(precision)g")
-    return Printf.format(fmt, x)
+function format_number(value::Float64, precision::Integer=8)
+    isnan(value) && return "nan"
+    isinf(value) && return value > 0 ? "inf" : "-inf"
+    format_spec = precision == 8 ? FMT8 : precision == 17 ? FMT17 : Printf.Format("%.$(precision)g")
+    return Printf.format(format_spec, value)
 end
 
 # ---------------------------------------------------------------------------
@@ -310,7 +284,7 @@ end
 #> ------------------------------------------------------------------------------
 #> Graph: el contenedor de TODOS los árboles de una corrida
 #> ------------------------------------------------------------------------------
-#> Un árbol no es un objeto: es un índice de raíz dentro de g.nodes. Muchos árboles
+#> Un árbol no es un objeto: es un índice de raíz dentro de graph.nodes. Muchos árboles
 #> apuntan a los mismos nodos (un hijo comparte casi todo con sus padres). Como los nodos
 #> nunca cambian después de creados, compartirlos es seguro: cambiar un árbol "de verdad"
 #> significa crear nodos nuevos, y los viejos siguen ahí para quien los use.
@@ -331,9 +305,6 @@ mutable struct Graph
     #> todos los árboles son el mismo nodo. Ahorra memoria y hace que comparar "x1 con x1"
     #> sea comparar dos índices iguales.
     vars::Vector{Int32}             # nodo compartido de cada variable (0 = aun no existe)
-    #> fold: si es true, _op_record pliega los subárboles sin variables al crear el nodo.
-    #> --no-fold lo pone en false (para medir cuánto ayuda; el resultado es el mismo).
-    fold::Bool                      # plegado de constantes al crear nodos
     #> track: si ya existen cache_id y cache_off. _track! los crea la primera vez que hace
     #> falta (en fitness). Los árboles del benchmark de crossover nunca los necesitan.
     track::Bool                     # hay arreglos de cache por nodo
@@ -372,11 +343,10 @@ mutable struct Graph
     filling::Vector{Int32}          # nodos cuyo cache se llena en la evaluacion actual
 end
 
-#> Constructor con argumento de palabra clave: Graph() o Graph(fold=false). Los valores
-#> van en el orden de los campos de arriba: nodes, vars, fold, track (false), cache_id,
-#> cache_off, blocks, block_used (0), cache_values (0), filling.
-Graph(; fold::Bool=true) = Graph(NodeRec[], Int32[], fold, false, Int32[], Int64[],
-                                 Vector{Float64}[], 0, 0, Int32[])
+#> Constructor: Graph() crea un grafo vacío. Los valores van en el orden de los campos de
+#> arriba: nodes, vars, track (false), cache_id, cache_off, blocks, block_used (0),
+#> cache_values (0), filling.
+Graph() = Graph(NodeRec[], Int32[], false, Int32[], Int64[], Vector{Float64}[], 0, 0, Int32[])
 
 #> DEFAULT_GRAPH: grafo global que se usa cuando no se pasa uno (pruebas, parse_expression
 #> desde main.jl). full_gp y benchmark_crossover crean su propio grafo para poder soltarlo
@@ -388,108 +358,111 @@ const DEFAULT_GRAPH = Graph()
 #> cuesta lo mismo que pasar dos números; nunca se copian nodos.
 "Un arbol: su grafo y el indice de su raiz. Copiarlo no copia nodos."
 struct Tree
-    g::Graph
-    i::Int32
+    graph::Graph
+    root::Int32
 end
 
-#> _isdirect(r): ¿el valor del nodo se obtiene sin bajar a sus hijos? Sí para constantes
+#> _isdirect(record): ¿el valor del nodo se obtiene sin bajar a sus hijos? Sí para constantes
 #> y variables (kind <= K_VAR) y para operadores plegados.
-#> _isconst(r): ¿el nodo NO depende de las variables? Sí para constantes y plegados. Una
+#> _isconst(record): ¿el nodo NO depende de las variables? Sí para constantes y plegados. Una
 #> variable es directa pero no constante.
-@inline _isdirect(r::NodeRec) = r.kind <= K_VAR || (r.flags & FOLDED) != 0
-@inline _isconst(r::NodeRec) = r.kind == K_CONST || (r.flags & FOLDED) != 0
+@inline _isdirect(record::NodeRec) = record.kind <= K_VAR || (record.flags & FOLDED) != 0
+@inline _isconst(record::NodeRec) = record.kind == K_CONST || (record.flags & FOLDED) != 0
 
 #> _maxvar lee el "mayor índice de variable" sin recorrer el subárbol: en una variable es
 #> su propio índice, en algo constante es 0, y en un operador está guardado en `value`.
 "Mayor indice de variable del subarbol (0 = sin variables), en O(1)."
-@inline function _maxvar(r::NodeRec)::Int
-    r.kind == K_VAR && return Int(r.left)
-    _isconst(r) && return 0
-    return Int(r.value)
+@inline function _maxvar(record::NodeRec)::Int
+    record.kind == K_VAR && return Int(record.left)
+    _isconst(record) && return 0
+    return Int(record.value)
 end
 
 #> _track!: crea los arreglos paralelos del cache (llenos de ceros = "sin cache") la
 #> primera vez. Desde ahí _push! los mantiene del mismo largo que nodes.
-function _track!(g::Graph)
-    if !g.track
-        n = length(g.nodes)
-        g.cache_id = zeros(Int32, n)
-        g.cache_off = zeros(Int64, n)
-        g.track = true
+function _track!(graph::Graph)
+    if !graph.track
+        total_nodes = length(graph.nodes)
+        graph.cache_id = zeros(Int32, total_nodes)
+        graph.cache_off = zeros(Int64, total_nodes)
+        graph.track = true
     end
-    return g
+    return graph
 end
 
 #> _push!: agrega un nodo al final y devuelve su índice. Si hay cache, agrega también su
 #> estado inicial (0, sin cache) para que los tres arreglos sigan alineados.
-@inline function _push!(g::Graph, r::NodeRec)::Int32
-    push!(g.nodes, r)
-    if g.track
-        push!(g.cache_id, Int32(0))
-        push!(g.cache_off, Int64(0))
+@inline function _push!(graph::Graph, record::NodeRec)::Int32
+    push!(graph.nodes, record)
+    if graph.track
+        push!(graph.cache_id, Int32(0))
+        push!(graph.cache_off, Int64(0))
     end
-    return Int32(length(g.nodes))
+    return Int32(length(graph.nodes))
 end
 
 #> _op_record: arma el registro de un operador a partir de sus hijos ya existentes:
 #>   - size   = tamaño izquierdo + tamaño derecho + 1
 #>   - height = mayor altura de los hijos + 1
-#>   - plegado: si fold está activo y TODOS los hijos son constantes, el nodo se pliega y
+#>   - plegado (siempre activo): si TODOS los hijos son constantes, el nodo se pliega y
 #>     `value` = el resultado de aplicar el operador a los valores de los hijos. Es la misma
 #>     operación protegida que haría la evaluación, así que el valor es idéntico bit a bit.
 #>   - si no se pliega: `value` = mayor índice de variable de los hijos.
 #> Se usa al crear nodos en _grow!, _replace!, op_node y _deep_copy!.
-"Registro de un operador a partir de sus hijos: tamano, altura, plegado y variables."
-@inline function _op_record(g::Graph, op::UInt8, l::Int32, r::Int32)::NodeRec
-    nodes = g.nodes
-    L = @inbounds nodes[l]
+"Registro de un operador a partir de sus hijos: tamano, altura, plegado (siempre) y variables."
+@inline function _op_record(graph::Graph, op::UInt8, left::Int32, right::Int32)::NodeRec
+    nodes = graph.nodes
+    left_record = @inbounds nodes[left]
     #> r == 0 significa "no hay hijo derecho": es una raíz cuadrada (único operador unario).
-    if r == 0
-        folded = g.fold && _isconst(L)
-        value = folded ? protected_sqrt(L.value) : Float64(_maxvar(L))
-        return NodeRec(l, Int32(0), L.size + Int32(1), L.height + Int16(1), op,
+    if right == 0
+        folded = _isconst(left_record)
+        value = folded ? protected_sqrt(left_record.value) : Float64(_maxvar(left_record))
+        return NodeRec(left, Int32(0), left_record.size + Int32(1), left_record.height + Int16(1), op,
                        folded ? FOLDED : 0x00, value)
     end
     #> @inbounds quita la revisión de límites del arreglo (los índices vienen del propio grafo,
     #> así que son válidos). En código que se ejecuta millones de veces esa revisión se nota.
-    R = @inbounds nodes[r]
-    folded = g.fold && _isconst(L) && _isconst(R)
-    value = folded ? apply(op, L.value, R.value) : Float64(max(_maxvar(L), _maxvar(R)))
-    return NodeRec(l, r, L.size + R.size + Int32(1), max(L.height, R.height) + Int16(1), op,
+    right_record = @inbounds nodes[right]
+    folded = _isconst(left_record) && _isconst(right_record)
+    value = folded ? apply(op, left_record.value, right_record.value) :
+                     Float64(max(_maxvar(left_record), _maxvar(right_record)))
+    return NodeRec(left, right, left_record.size + right_record.size + Int32(1),
+                   max(left_record.height, right_record.height) + Int16(1), op,
                    folded ? FOLDED : 0x00, value)
 end
 
 #> const_node: cada constante es un nodo NUEVO (no se comparten como las variables: las
 #> constantes aleatorias casi nunca se repiten).
-const_node(g::Graph, v::Float64) = _push!(g, NodeRec(Int32(0), Int32(0), Int32(1), Int16(0), K_CONST, 0x00, v))
+const_node(graph::Graph, value::Float64) =
+    _push!(graph, NodeRec(Int32(0), Int32(0), Int32(1), Int16(0), K_CONST, 0x00, value))
 
 #> var_node: devuelve el nodo compartido de xk, creándolo la primera vez. El ciclo while
 #> alarga `vars` con ceros si k es mayor que las variables vistas hasta ahora.
 "Nodo de la variable x`index`: hay una sola instancia por grafo, compartida."
-function var_node(g::Graph, index::Integer)
+function var_node(graph::Graph, index::Integer)
     index >= 1 || throw(ArgumentError("las variables empiezan en x1 (indice >= 1)"))
-    while length(g.vars) < index
-        push!(g.vars, Int32(0))
+    while length(graph.vars) < index
+        push!(graph.vars, Int32(0))
     end
-    n = @inbounds g.vars[index]
-    if n == 0
-        n = _push!(g, NodeRec(Int32(index), Int32(0), Int32(1), Int16(0), K_VAR, 0x00, 0.0))
-        g.vars[index] = n
+    node = @inbounds graph.vars[index]
+    if node == 0
+        node = _push!(graph, NodeRec(Int32(index), Int32(0), Int32(1), Int16(0), K_VAR, 0x00, 0.0))
+        graph.vars[index] = node
     end
-    return n
+    return node
 end
 
 #> op_node: versión "con revisiones" de crear un operador (código válido, número correcto
 #> de hijos, hijos existentes). La usan el lector de texto y las pruebas. El GP no la usa:
 #> ahí los datos ya son válidos por construcción y se llama directo a _op_record.
 "Nodo operador validado (para el lector de texto y las pruebas)."
-function op_node(g::Graph, op::UInt8, l::Integer, r::Integer=0)
+function op_node(graph::Graph, op::UInt8, left::Integer, right::Integer=0)
     (OP_ADD <= op <= OP_SQRT) || throw(ArgumentError("codigo de operacion invalido: $op"))
-    (op == OP_SQRT) == (r == 0) ||
+    (op == OP_SQRT) == (right == 0) ||
         throw(ArgumentError("'$(_symbol(op))' requiere $(op == OP_SQRT ? 1 : 2) hijo(s)"))
-    n = length(g.nodes)
-    (1 <= l <= n && 0 <= r <= n) || throw(ArgumentError("hijo inexistente en el grafo"))
-    return _push!(g, _op_record(g, op, Int32(l), Int32(r)))
+    total_nodes = length(graph.nodes)
+    (1 <= left <= total_nodes && 0 <= right <= total_nodes) || throw(ArgumentError("hijo inexistente en el grafo"))
+    return _push!(graph, _op_record(graph, op, Int32(left), Int32(right)))
 end
 
 #> _truncate!: "olvida" todos los nodos con índice mayor que `mark` (los del final). Sirve
@@ -497,25 +470,25 @@ end
 #> Si alguna variable se creó después de `mark`, se borra también de `vars`. Solo lo usa el
 #> benchmark, que no tiene cache, así que no toca los bloques.
 "Suelta los nodos creados despues de `mark` (por ejemplo, los hijos del benchmark)."
-function _truncate!(g::Graph, mark::Int)
-    resize!(g.nodes, mark)
-    if g.track
-        resize!(g.cache_id, mark)
-        resize!(g.cache_off, mark)
+function _truncate!(graph::Graph, mark::Int)
+    resize!(graph.nodes, mark)
+    if graph.track
+        resize!(graph.cache_id, mark)
+        resize!(graph.cache_off, mark)
     end
-    for k in eachindex(g.vars)
-        g.vars[k] > mark && (g.vars[k] = 0)
+    for var_index in eachindex(graph.vars)
+        graph.vars[var_index] > mark && (graph.vars[var_index] = 0)
     end
-    return g
+    return graph
 end
 
 #> node_count y tree_depth cuestan O(1): leen size y height de la raíz, que se calcularon
 #> al crear el nodo. En una implementación con punteros habría que recorrer el árbol.
-@inline _rec(t::Tree) = t.g.nodes[t.i]
+@inline _rec(tree::Tree) = tree.graph.nodes[tree.root]
 "Numero de nodos (O(1): se guarda en cada nodo)."
-node_count(t::Tree) = Int(_rec(t).size)
+node_count(tree::Tree) = Int(_rec(tree).size)
 "Profundidad del arbol, hoja sola = 0 (O(1): se guarda en cada nodo)."
-tree_depth(t::Tree) = Int(_rec(t).height)
+tree_depth(tree::Tree) = Int(_rec(tree).height)
 
 #> clone devuelve el MISMO árbol. Es correcto porque nada puede modificar un nodo: un
 #> operador genético que "cambia" un árbol en realidad crea nodos nuevos. deep_copy_tree
@@ -526,55 +499,55 @@ Clonacion. Los nodos nunca cambian, asi que compartirlos es seguro: ningun opera
 puede alterar a un padre. Por eso `clone` devuelve el mismo arbol (aprobado por el
 profesor). `deep_copy_tree` hace una copia nodo por nodo, solo para pruebas.
 """
-clone(t::Tree) = t
-deep_copy_tree(t::Tree) = Tree(t.g, _deep_copy!(t.g, t.i))
-function _deep_copy!(g::Graph, n::Int32)::Int32
-    r = g.nodes[n]
-    r.kind == K_CONST && return const_node(g, r.value)
-    r.kind == K_VAR && return n
-    l = _deep_copy!(g, r.left)
-    rr = r.right == 0 ? Int32(0) : _deep_copy!(g, r.right)
-    return _push!(g, _op_record(g, r.kind, l, rr))
+clone(tree::Tree) = tree
+deep_copy_tree(tree::Tree) = Tree(tree.graph, _deep_copy!(tree.graph, tree.root))
+function _deep_copy!(graph::Graph, node::Int32)::Int32
+    record = graph.nodes[node]
+    record.kind == K_CONST && return const_node(graph, record.value)
+    record.kind == K_VAR && return node
+    left_copy = _deep_copy!(graph, record.left)
+    right_copy = record.right == 0 ? Int32(0) : _deep_copy!(graph, record.right)
+    return _push!(graph, _op_record(graph, record.kind, left_copy, right_copy))
 end
 
 #> Un crossover mezcla nodos de los dos padres, así que ambos deben vivir en el mismo
 #> grafo (los índices de un grafo no significan nada en otro).
-function _same_graph(a::Tree, b::Tree)
-    a.g === b.g || throw(ArgumentError("los dos arboles deben estar en el mismo grafo"))
-    return a.g
+function _same_graph(tree_a::Tree, tree_b::Tree)
+    tree_a.graph === tree_b.graph || throw(ArgumentError("los dos arboles deben estar en el mismo grafo"))
+    return tree_a.graph
 end
 
 #> expression: el árbol como texto, en el formato común a A, B y C:
 #>   binario  "(izquierdo op derecho)"    raíz  "sqrt(hijo)"    variable "x2"
 #>   constante con format_number (8 cifras por omisión, 17 para no perder bits).
 #> Se escribe en un IOBuffer (texto en memoria) y al final se convierte en String.
-function expression(t::Tree, precision::Integer=8)
-    io = IOBuffer()
-    _expression(io, t.g.nodes, t.i, Int(precision))
-    return String(take!(io))
+function expression(tree::Tree, precision::Integer=8)
+    buffer = IOBuffer()
+    _expression(buffer, tree.graph.nodes, tree.root, Int(precision))
+    return String(take!(buffer))
 end
 
-function _expression(io::IO, nodes::Vector{NodeRec}, n::Int32, precision::Int)
-    r = nodes[n]
-    if r.kind == K_CONST
-        print(io, format_number(r.value, precision))
-    elseif r.kind == K_VAR
-        print(io, 'x', r.left)
-    elseif r.kind == OP_SQRT
+function _expression(io::IO, nodes::Vector{NodeRec}, node::Int32, precision::Int)
+    record = nodes[node]
+    if record.kind == K_CONST
+        print(io, format_number(record.value, precision))
+    elseif record.kind == K_VAR
+        print(io, 'x', record.left)
+    elseif record.kind == OP_SQRT
         print(io, "sqrt(")
-        _expression(io, nodes, r.left, precision)
+        _expression(io, nodes, record.left, precision)
         print(io, ')')
     else
         print(io, '(')
-        _expression(io, nodes, r.left, precision)
-        print(io, ' ', _symbol(r.kind), ' ')
-        _expression(io, nodes, r.right, precision)
+        _expression(io, nodes, record.left, precision)
+        print(io, ' ', _symbol(record.kind), ' ')
+        _expression(io, nodes, record.right, precision)
         print(io, ')')
     end
 end
 
 #> Base.show define cómo se ve un Tree al imprimirlo en la consola de Julia.
-Base.show(io::IO, t::Tree) = print(io, expression(t))
+Base.show(io::IO, tree::Tree) = print(io, expression(tree))
 
 # ---------------------------------------------------------------------------
 # Lectura del formato de texto comun
@@ -587,106 +560,107 @@ Base.show(io::IO, t::Tree) = print(io, expression(t))
 #>         | "sqrt(" nodo ")"
 #>         | "x" entero                      (x1, x2, ...)
 #>         | número                          (0.5, -0.25, 1e-3, ...)
-#> El estado es el texto `s`, la posición actual `pos` (en bytes, empezando en 1) y el
+#> El estado es el texto `text`, la posición actual `pos` (en bytes, empezando en 1) y el
 #> grafo donde se crean los nodos.
 #> Detalle del signo menos: "-" solo se toma como operador cuando aparece DESPUÉS de un
 #> nodo izquierdo completo. Al inicio de un nodo, "-0.25" se lee como un número negativo.
 mutable struct _Parser
-    s::String
+    text::String
     pos::Int
-    g::Graph
+    graph::Graph
 end
 
 #> _fail lanza un error con la posición y el texto completo. _peek mira el carácter actual
 #> sin avanzar; devuelve '\0' al llegar al final. Se trabaja con bytes (codeunit) porque la
 #> gramática solo usa caracteres ASCII, y así no hay que pensar en UTF-8.
-_fail(p::_Parser, why) = throw(ArgumentError("Expresion invalida ($why) en posicion $(p.pos): $(p.s)"))
-_peek(p::_Parser) = p.pos <= ncodeunits(p.s) ? Char(codeunit(p.s, p.pos)) : '\0'
+_fail(parser::_Parser, reason) =
+    throw(ArgumentError("Expresion invalida ($reason) en posicion $(parser.pos): $(parser.text)"))
+_peek(parser::_Parser) = parser.pos <= ncodeunits(parser.text) ? Char(codeunit(parser.text, parser.pos)) : '\0'
 
 #> _skip!: avanza sobre espacios y tabuladores.
-function _skip!(p::_Parser)
-    while _peek(p) == ' ' || _peek(p) == '\t'
-        p.pos += 1
+function _skip!(parser::_Parser)
+    while _peek(parser) == ' ' || _peek(parser) == '\t'
+        parser.pos += 1
     end
 end
 
 #> _expect!: exige el carácter c (después de saltar espacios) o lanza un error.
-function _expect!(p::_Parser, c::Char)
-    _skip!(p)
-    _peek(p) == c || _fail(p, "se esperaba '$c'")
-    p.pos += 1
+function _expect!(parser::_Parser, expected::Char)
+    _skip!(parser)
+    _peek(parser) == expected || _fail(parser, "se esperaba '$expected'")
+    parser.pos += 1
 end
 
 #> _matches: ¿el texto que sigue empieza con `word`? (sin avanzar). Se usa para "sqrt(".
-function _matches(p::_Parser, word::String)
-    n = ncodeunits(word)
-    p.pos + n - 1 <= ncodeunits(p.s) || return false
-    for k in 1:n
-        codeunit(p.s, p.pos + k - 1) == codeunit(word, k) || return false
+function _matches(parser::_Parser, word::String)
+    word_length = ncodeunits(word)
+    parser.pos + word_length - 1 <= ncodeunits(parser.text) || return false
+    for offset in 1:word_length
+        codeunit(parser.text, parser.pos + offset - 1) == codeunit(word, offset) || return false
     end
     return true
 end
 
 #> _token!: lee una "palabra" hasta un espacio o un paréntesis. Se usa para números y para
 #> el índice de una variable.
-function _token!(p::_Parser)
-    start = p.pos
-    while p.pos <= ncodeunits(p.s) && !(_peek(p) in (' ', '\t', '(', ')'))
-        p.pos += 1
+function _token!(parser::_Parser)
+    start = parser.pos
+    while parser.pos <= ncodeunits(parser.text) && !(_peek(parser) in (' ', '\t', '(', ')'))
+        parser.pos += 1
     end
-    return String(codeunits(p.s)[start:p.pos-1])
+    return String(codeunits(parser.text)[start:parser.pos-1])
 end
 
 #> _parse_node!: lee UN nodo completo (con todo su subárbol) y devuelve su índice.
-function _parse_node!(p::_Parser)::Int32
-    _skip!(p)
-    c = _peek(p)
-    c == '\0' && _fail(p, "fin inesperado")
+function _parse_node!(parser::_Parser)::Int32
+    _skip!(parser)
+    char = _peek(parser)
+    char == '\0' && _fail(parser, "fin inesperado")
     #> Caso binario: "(" izquierdo operador derecho ")". Aquí los hijos se crean antes que el
     #> operador, así que el árbol leído NO queda en preorden. No importa: el preorden es solo
     #> una ventaja de memoria de los árboles de _grow!, nada depende de él para funcionar.
-    if c == '('
-        p.pos += 1
-        left = _parse_node!(p)
-        _skip!(p)
-        op = get(BINARY_BY_CHAR, _peek(p), nothing)
-        op === nothing && _fail(p, "operador desconocido")
-        p.pos += 1
-        right = _parse_node!(p)
-        _expect!(p, ')')
-        return op_node(p.g, op, left, right)
+    if char == '('
+        parser.pos += 1
+        left = _parse_node!(parser)
+        _skip!(parser)
+        op = get(BINARY_BY_CHAR, _peek(parser), nothing)
+        op === nothing && _fail(parser, "operador desconocido")
+        parser.pos += 1
+        right = _parse_node!(parser)
+        _expect!(parser, ')')
+        return op_node(parser.graph, op, left, right)
     #> Caso raíz: se saltan los 5 bytes de "sqrt(".
-    elseif _matches(p, "sqrt(")
-        p.pos += 5
-        child = _parse_node!(p)
-        _expect!(p, ')')
-        return op_node(p.g, OP_SQRT, child)
+    elseif _matches(parser, "sqrt(")
+        parser.pos += 5
+        child = _parse_node!(parser)
+        _expect!(parser, ')')
+        return op_node(parser.graph, OP_SQRT, child)
     #> Caso variable: "x" seguido de un entero >= 1.
-    elseif c == 'x'
-        p.pos += 1
-        index = tryparse(Int, _token!(p))
-        (index === nothing || index < 1) && _fail(p, "variable invalida")
-        return var_node(p.g, index)
+    elseif char == 'x'
+        parser.pos += 1
+        index = tryparse(Int, _token!(parser))
+        (index === nothing || index < 1) && _fail(parser, "variable invalida")
+        return var_node(parser.graph, index)
     end
     #> Cualquier otra cosa debe ser un número. tryparse devuelve `nothing` si no lo es (en vez
     #> de lanzar un error), así se puede dar un mensaje propio.
-    value = tryparse(Float64, _token!(p))
-    value === nothing && _fail(p, "numero invalido")
-    return const_node(p.g, value)
+    value = tryparse(Float64, _token!(parser))
+    value === nothing && _fail(parser, "numero invalido")
+    return const_node(parser.graph, value)
 end
 
 #> parse_expression: lee el texto completo; si sobra algo después del árbol, es un error.
 "Lee el formato de expression(): \"((x1 + -0.25) * sqrt(x2))\"."
 function parse_expression(text::AbstractString; graph::Graph=DEFAULT_GRAPH)::Tree
-    p = _Parser(String(text), 1, graph)
-    root = _parse_node!(p)
-    _skip!(p)
-    p.pos <= ncodeunits(p.s) && _fail(p, "texto sobrante")
+    parser = _Parser(String(text), 1, graph)
+    root = _parse_node!(parser)
+    _skip!(parser)
+    parser.pos <= ncodeunits(parser.text) && _fail(parser, "texto sobrante")
     return Tree(graph, root)
 end
 
 # ---------------------------------------------------------------------------
-# Dataset (por filas: la evaluacion es fila por fila)
+# Dataset (por filas para eval_row y por columnas para las operaciones vectoriales)
 # ---------------------------------------------------------------------------
 #> DATASET_COUNTER: contador global (Ref = caja mutable) que da a cada Dataset nuevo un id
 #> distinto: 1, 2, 3...
@@ -695,8 +669,8 @@ const DATASET_COUNTER = Ref(0)
 #> ------------------------------------------------------------------------------
 #> Dataset: los datos se guardan DOS veces, en dos acomodos distintos
 #> ------------------------------------------------------------------------------
-#>   rows[i]  = la fila i como vector (x1, ..., xn): la usa la evaluación fila por fila,
-#>              que necesita todas las variables de UNA fila.
+#>   rows[i]  = la fila i como vector (x1, ..., xn): la usan eval_row (la referencia) y
+#>              fitness cuando la raíz se lee directo; necesitan las variables de UNA fila.
 #>   cols     = matriz filas x variables. Julia guarda las matrices por COLUMNAS: los 961
 #>              valores de x1 quedan seguidos en memoria, luego los 961 de x2. Las
 #>              operaciones vectoriales leen "x1 de las filas 65 a 128" de corrido, que es
@@ -721,21 +695,21 @@ struct Dataset
         (isempty(rows) || length(rows) != length(y)) &&
             throw(ArgumentError("Dataset vacio o inconsistente"))
         width = length(rows[1])
-        all(r -> length(r) == width, rows) ||
+        all(row -> length(row) == width, rows) ||
             throw(ArgumentError("Dimensiones inconsistentes del dataset"))
         cols = Matrix{Float64}(undef, length(rows), width)
-        for (i, r) in enumerate(rows), j in 1:width
-            cols[i, j] = r[j]
+        for (i, row) in enumerate(rows), j in 1:width
+            cols[i, j] = row[j]
         end
         DATASET_COUNTER[] += 1
-        return new([Vector{Float64}(r) for r in rows], Vector{Float64}(y), DATASET_COUNTER[],
+        return new([Vector{Float64}(row) for row in rows], Vector{Float64}(y), DATASET_COUNTER[],
                    cols)
     end
 end
 
 #> nvariables = columnas x (sin y). nrows = filas.
-nvariables(d::Dataset) = length(d.rows[1])
-nrows(d::Dataset) = length(d.y)
+nvariables(data::Dataset) = length(data.rows[1])
+nrows(data::Dataset) = length(data.y)
 dataset_from_rows(rows::AbstractVector, y::AbstractVector) = Dataset(rows, y)
 
 #> read_csv: formato x1,...,xn,y separado por comas. Reglas:
@@ -754,27 +728,27 @@ function read_csv(path::AbstractString)
     # lanza un error, el archivo no queda abierto (en Windows impediria borrarlo).
     for (line_number, line) in enumerate(readlines(path))
         isempty(strip(line)) && continue
-        fields = [strip(f) for f in split(line, ',')]
-        parsed = [tryparse(Float64, f) for f in fields]
+        fields = [strip(field) for field in split(line, ',')]
+        parsed = [tryparse(Float64, field) for field in fields]
         # Encabezado solo si NINGUN campo es numerico (p. ej. x1,x2,y), igual que A y B.
         line_number == 1 && all(isnothing, parsed) && continue
         values = Float64[]
-        why = ""
-        for (field, v) in zip(fields, parsed)
-            if v === nothing || !isfinite(v)
-                why = isempty(field) ? "campo vacio" : "numero invalido: $field"
+        problem = ""
+        for (field, parsed_value) in zip(fields, parsed)
+            if parsed_value === nothing || !isfinite(parsed_value)
+                problem = isempty(field) ? "campo vacio" : "numero invalido: $field"
                 break
             end
-            push!(values, v)
+            push!(values, parsed_value)
         end
-        if isempty(why) && length(values) < 2
-            why = "faltan columnas"
+        if isempty(problem) && length(values) < 2
+            problem = "faltan columnas"
         end
-        if isempty(why)
+        if isempty(problem)
             columns == 0 && (columns = length(values))
-            length(values) == columns || (why = "columnas inconsistentes")
+            length(values) == columns || (problem = "columnas inconsistentes")
         end
-        isempty(why) || error("CSV linea $line_number: $why")
+        isempty(problem) || error("CSV linea $line_number: $problem")
         #> pop! quita el último valor (la y) y lo devuelve; lo que queda en `values` son las x.
         push!(y, pop!(values))
         push!(rows, values)
@@ -784,32 +758,30 @@ function read_csv(path::AbstractString)
 end
 
 # ---------------------------------------------------------------------------
-# Evaluacion fila por fila
+# Evaluacion de referencia (recursiva) y piezas comunes
 # ---------------------------------------------------------------------------
 #> ------------------------------------------------------------------------------
-#> Evaluación: varios caminos, todos con el mismo resultado
+#> Evaluación: dos caminos, con el mismo resultado
 #> ------------------------------------------------------------------------------
-#>   eval_row        referencia simple (recursión con saltos, sin cache). Para pruebas.
-#>   _eval_small     recursión sin cache ni saltos de operador, para subárboles < S.
-#>   _eval           recursión con cache, para subárboles >= S.
-#>   _run_tape       lista postfija, una fila a la vez (--no-vector).
-#>   _run_tape_vector!  lista postfija, 64 filas a la vez (por omisión).
-#> fitness elige cuál usar.
+#>   eval_row                        referencia recursiva (con saltos, sin cache). La usan
+#>                                   las pruebas y tools/cross_check.jl; el GP no la usa.
+#>   _compile! + _run_tape_vector!   lo que usa fitness: el árbol se traduce a una lista
+#>                                   postfija y la lista se ejecuta sobre 64 filas a la vez.
 #> eval_row no usa el plegado (baja hasta las constantes), y aun así da lo mismo porque el
 #> valor plegado se calculó con las mismas operaciones.
-"Referencia escalar sin cache, sin plegado y con saltos: evalua el arbol en un vector."
-eval_row(t::Tree, x::AbstractVector{Float64})::Float64 = _eval_row(t.g.nodes, t.i, x)
+"Referencia recursiva sin cache y sin leer el plegado: evalua el arbol en un vector."
+eval_row(tree::Tree, row::AbstractVector{Float64})::Float64 = _eval_row(tree.graph.nodes, tree.root, row)
 
-function _eval_row(nodes::Vector{NodeRec}, n::Int32, x::AbstractVector{Float64})::Float64
-    r = nodes[n]
-    r.kind == K_CONST && return r.value
-    if r.kind == K_VAR
-        1 <= r.left <= length(x) || throw(ArgumentError("Indice de variable fuera del vector"))
-        return @inbounds x[r.left]
+function _eval_row(nodes::Vector{NodeRec}, node::Int32, row::AbstractVector{Float64})::Float64
+    record = nodes[node]
+    record.kind == K_CONST && return record.value
+    if record.kind == K_VAR
+        1 <= record.left <= length(row) || throw(ArgumentError("Indice de variable fuera del vector"))
+        return @inbounds row[record.left]
     end
-    a = _eval_row(nodes, r.left, x)
-    r.kind == OP_SQRT && return protected_sqrt(a)
-    return apply(r.kind, a, _eval_row(nodes, r.right, x))
+    left_value = _eval_row(nodes, record.left, row)
+    record.kind == OP_SQRT && return protected_sqrt(left_value)
+    return apply(record.kind, left_value, _eval_row(nodes, record.right, row))
 end
 
 #> ZERO_ROW: fila de relleno para un dataset sin variables (solo en pruebas). _direct
@@ -821,37 +793,19 @@ const ZERO_ROW = [0.0]  # fila de relleno para datasets sin variables
 #> valor y `value`. Así no hay que adivinar "¿variable o constante?", que en un árbol
 #> aleatorio es tan impredecible como el operador.
 # Valor de un nodo que se lee directo (constante, variable o plegado), sin saltos: se
-# leen las dos posibilidades y se elige una con `ifelse`. x tiene al menos un elemento.
-@inline function _direct(r::NodeRec, x::Vector{Float64})::Float64
-    isvar = r.kind == K_VAR
-    v = @inbounds x[ifelse(isvar, r.left, Int32(1))]
-    return ifelse(isvar, v, r.value)
-end
-
-#> _eval_small: si un nodo tiene tamaño < S, todos sus descendientes también (son más
-#> chicos), así que nadie debajo guarda cache en la recursión y no hay que revisarlo.
-#> Recibe un nodo que NO es directo (un operador sin plegar).
-# Evaluador sin cache para subarboles pequenos (tamano < S): ninguno de sus nodos guarda
-# cache, asi que no hay nada que revisar. `n` es un operador que no se lee directo.
-# Se pasa el INDICE del nodo y no su registro: pasar el registro de 24 bytes obliga a
-# copiarlo en la pila en cada llamada (medido: 22% mas lento en profundidad 12).
-function _eval_small(nodes::Vector{NodeRec}, n::Int32, x::Vector{Float64})::Float64
-    r = @inbounds nodes[n]
-    #> Hijo izquierdo: si es directo se lee; si no, se baja recursivamente.
-    L = @inbounds nodes[r.left]
-    a = _isdirect(L) ? _direct(L, x) : _eval_small(nodes, r.left, x)
-    #> En sqrt hay que salir ANTES de leer el hijo derecho: right = 0 y nodes[0] no existe.
-    r.kind == OP_SQRT && return protected_sqrt(a)
-    R = @inbounds nodes[r.right]
-    b = _isdirect(R) ? _direct(R, x) : _eval_small(nodes, r.right, x)
-    return apply_select(r.kind, a, b)
+# leen las dos posibilidades y se elige una con `ifelse`. row tiene al menos un elemento.
+# Se usa cuando la raiz misma se lee directo (fitness no arma lista para ella).
+@inline function _direct(record::NodeRec, row::Vector{Float64})::Float64
+    is_variable = record.kind == K_VAR
+    variable_value = @inbounds row[ifelse(is_variable, record.left, Int32(1))]
+    return ifelse(is_variable, variable_value, record.value)
 end
 
 #> _cache_ref: desempaca cache_off[n] en (bloque, inicio). La fila i está en
 #> bloque[inicio + i].
-@inline function _cache_ref(g::Graph, n::Int32)
-    off = @inbounds g.cache_off[n]
-    return @inbounds(g.blocks[off >> 32]), Int(off & 0xffffffff)
+@inline function _cache_ref(graph::Graph, node::Int32)
+    cache_offset = @inbounds graph.cache_off[node]
+    return @inbounds(graph.blocks[cache_offset >> 32]), Int(cache_offset & 0xffffffff)
 end
 
 #> _new_slot!: reserva `rows` valores seguidos para el cache de un nodo y devuelve su
@@ -860,82 +814,35 @@ end
 #> se desperdicia: menos de `rows` valores). max(BLOCK_VALUES, rows) cubre datasets de
 #> más de un millón de filas. La memoria nueva no se llena de ceros (`undef`): no hace
 #> falta, porque nadie lee un cache hasta que está completo.
-function _new_slot!(g::Graph, rows::Int)::Int64
-    if isempty(g.blocks) || g.block_used + rows > length(g.blocks[end])
-        push!(g.blocks, Vector{Float64}(undef, max(BLOCK_VALUES, rows)))
-        g.block_used = 0
+function _new_slot!(graph::Graph, rows::Int)::Int64
+    if isempty(graph.blocks) || graph.block_used + rows > length(graph.blocks[end])
+        push!(graph.blocks, Vector{Float64}(undef, max(BLOCK_VALUES, rows)))
+        graph.block_used = 0
     end
-    start = g.block_used
-    g.block_used += rows
-    g.cache_values += rows
-    return (Int64(length(g.blocks)) << 32) | Int64(start)
-end
-
-#> _eval: valor del nodo n en la fila i, usando y llenando el cache. Argumentos:
-#>   x = la fila i,  id = id del dataset,  rows = filas totales,  S = cache_min_size.
-#> Por qué un nodo empieza a llenarse SOLO en la fila 1: dentro de una evaluación se
-#> recorre el mismo árbol en todas las filas y los estados de los ancestros no cambian a
-#> media evaluación, así que el conjunto de nodos visitados es el mismo en cada fila.
-#> Un nodo que se visita en la fila 1 se visita en todas: su cache queda completo.
-# Valor del nodo `n` (un operador que no se lee directo) en la fila i.
-# Usa y llena el cache de los nodos con tamano >= S.
-function _eval(g::Graph, n::Int32, x::Vector{Float64}, i::Int, id::Int32,
-               rows::Int, S::Int)::Float64
-    nodes = g.nodes
-    r = @inbounds nodes[n]
-    #> Subárbol chico: no usa cache en la recursión.
-    r.size < S && return _eval_small(nodes, n, x)
-    #> Se lee el estado UNA vez. Si este mismo nodo aparece dos veces en el árbol, la segunda
-    #> visita de la fila 1 ya ve -id y solo vuelve a escribir el mismo valor.
-    cid = @inbounds g.cache_id[n]
-    if cid == id  # cache completo para este dataset
-        block, start = _cache_ref(g, n)
-        return @inbounds block[start + i]
-    end
-    #> Sin cache completo: se calcula con los hijos (directos o recursivos) y apply_select.
-    L = @inbounds nodes[r.left]
-    a = _isdirect(L) ? _direct(L, x) : _eval(g, r.left, x, i, id, rows, S)
-    if r.kind == OP_SQRT
-        v = protected_sqrt(a)
-    else
-        R = @inbounds nodes[r.right]
-        b = _isdirect(R) ? _direct(R, x) : _eval(g, r.right, x, i, id, rows, S)
-        v = apply_select(r.kind, a, b)
-    end
-    #> Escritura en el cache: si ya se está llenando, se guarda la fila i; si es la fila 1,
-    #> se reserva el lugar, se guarda la fila 1, se marca -id y se anota en `filling`.
-    if cid == -id                # se esta llenando en esta evaluacion
-        block, start = _cache_ref(g, n)
-        @inbounds block[start + i] = v
-    elseif i == 1                # empieza a llenarse en la primera fila
-        @inbounds g.cache_off[n] = _new_slot!(g, rows)
-        block, start = _cache_ref(g, n)
-        @inbounds block[start + 1] = v
-        @inbounds g.cache_id[n] = -id
-        push!(g.filling, n)
-    end
-    return v
+    start = graph.block_used
+    graph.block_used += rows
+    graph.cache_values += rows
+    return (Int64(length(graph.blocks)) << 32) | Int64(start)
 end
 
 #> _abandon_filling!: la evaluación no terminó (corte temprano o valor no finito), así que
 #> los caches a medias no sirven: regresan a 0. Sin esto, otra evaluación podría leer un
 #> cache incompleto.
-function _abandon_filling!(g::Graph)
-    for n in g.filling
-        @inbounds g.cache_id[n] = Int32(0)
+function _abandon_filling!(graph::Graph)
+    for node in graph.filling
+        @inbounds graph.cache_id[node] = Int32(0)
     end
-    empty!(g.filling)
+    empty!(graph.filling)
 end
 
 # ---------------------------------------------------------------------------
 # Evaluacion con lista postfija
 # ---------------------------------------------------------------------------
 # Antes de recorrer las filas, el arbol se traduce UNA vez a una lista lineal de
-# instrucciones en postfijo, y luego esa lista se recorre fila por fila (o con operaciones
-# vectoriales, mas abajo). Se ahorran las revisiones que la recursion
-# repite en cada nodo y en cada fila (tamano, cache, tipo de hijo), que en los hijos de una
-# generacion cuestan mas que las operaciones mismas. Mismas operaciones y en el mismo
-# orden que la recursion: el MSE es identico bit a bit.
+# instrucciones en postfijo, y luego esa lista se recorre con operaciones vectoriales
+# (mas abajo). Se ahorran las revisiones que una recursion repetiria en cada nodo y en
+# cada fila (cache, tipo de hijo). Mismas operaciones y en el mismo orden que la
+# recursion (eval_row): el MSE es identico bit a bit.
 #> ------------------------------------------------------------------------------
 #> Lista postfija: ejemplo completo
 #> ------------------------------------------------------------------------------
@@ -948,8 +855,8 @@ end
 #>    T_VAR 2     pila: [3.5, 4]
 #>    T_SQRT      pila: [3.5, 2]       (cambia el tope por su raíz)
 #>    T_MUL       pila: [7]            resultado = lo único que queda
-#> Es el mismo orden en que la recursión hace las operaciones (izquierdo, derecho,
-#> operador), por eso el resultado es idéntico.
+#> Es el mismo orden en que la recursión de eval_row hace las operaciones (izquierdo,
+#> derecho, operador), por eso el resultado es idéntico.
 #> Si el nodo (x1 + 0.5) tuviera cache completo, la lista sería:
 #>    T_CACHE (x1 + 0.5), T_VAR 2, T_SQRT, T_MUL
 #> y su subárbol ni siquiera aparece en la lista.
@@ -982,15 +889,6 @@ struct TapeOp
     value::Float64  # constante (T_CONST)
 end
 
-#> TAPE_MAX solo aplica fila por fila (--no-vector). Por qué una lista larga es lenta:
-#> cada instrucción empieza con "¿qué código es?" (un salto). Con una lista corta el
-#> procesador aprende la secuencia de códigos y adivina bien; con miles de instrucciones
-#> ya no puede recordarla y falla muy seguido. Con operaciones vectoriales esa pregunta se
-#> hace una vez por cada 64 filas, así que el costo de fallar se reparte y deja de importar.
-# Listas mas largas se evaluan con la recursion: con miles de instrucciones (la poblacion
-# inicial en profundidad 12) el procesador ya no adivina la siguiente instruccion y la
-# lista es mas lenta que la recursion (medido en un modelo de C en C++: 91 s contra 37 s).
-const TAPE_MAX = 512
 #> SEEN: ver la explicación del estado en cache_id (estructura Graph).
 # Nodo chico que ya se evaluo una vez sin guardar cache (ver reuse_min_size).
 const SEEN = typemin(Int32)
@@ -1017,13 +915,13 @@ _tape_code(op::UInt8) = op == OP_ADD ? T_ADD : op == OP_SUB ? T_SUB : op == OP_M
 #>   3. si no: se traducen sus hijos, luego su operador, y si debe guardar, un T_STORE.
 #>
 #> ¿Quién guarda cache (T_STORE)?
-#>   - Nodos grandes (tamaño >= S): siempre, igual que en la recursión.
+#>   - Nodos grandes (tamaño >= S): siempre, desde la primera vez.
 #>   - Nodos chicos (K <= tamaño < S): la PRIMERA vez que se ven solo se marcan con SEEN;
 #>     la SEGUNDA vez guardan. La idea: un subárbol chico que se ve dos veces probablemente
 #>     se comparte entre muchos hijos (por ejemplo, porque está en un buen padre que gana
 #>     muchos torneos), y vale la pena guardarlo. Uno que solo aparece una vez no.
 #>   - Nodos de menos de K nodos: nunca (recalcularlos es más barato que leer su cache).
-#> Con operaciones vectoriales (lo normal), S = 2^(profundidad + 1) es mayor que cualquier
+#> En el GP, S = 2^(profundidad + 1) es mayor que cualquier
 #> árbol, así que en la práctica NINGÚN nodo es "grande": solo funciona la regla de guardar
 #> la segunda vez, para todos los subárboles de K nodos o más.
 #>
@@ -1038,167 +936,88 @@ _tape_code(op::UInt8) = op == OP_ADD ? T_ADD : op == OP_SUB ? T_SUB : op == OP_M
 #>   2,000 árboles).
 #>   La regla solo se activa debajo de un nodo CHICO que guarda; un nodo grande que guarda
 #>   no cubre a sus hijos.
-#>
-#> Nota: SEEN se marca al traducir, aunque luego la lista no se use (fila por fila, si
-#> pasa de TAPE_MAX se evalúa con la recursión). No pasa nada: SEEN solo significa "ya
-#> se vio una vez".
-# Traduce el subarbol `n` a postfijo (hijo izquierdo, derecho y luego el operador):
+# Traduce el subarbol `node` a postfijo (hijo izquierdo, derecho y luego el operador):
 # - nodo que se lee directo (variable, constante o plegado): T_VAR o T_CONST;
 # - nodo con cache completo para este dataset: T_CACHE (no se recorre su subarbol);
-# - nodo de tamano >= S: guarda su cache al evaluarse, igual que la recursion;
-# - nodo con reuse <= tamano < S: guarda su cache la SEGUNDA vez que se evalua (la
+# - nodo de tamano >= cache_min_size: guarda su cache desde la primera vez que se evalua;
+# - nodo con reuse <= tamano < cache_min_size: guarda su cache la SEGUNDA vez que se evalua (la
 #   primera solo se marca con SEEN). Asi solo guardan cache los subarboles chicos que de
-#   verdad se reusan, sin el costo de memoria de bajar S para toda la poblacion.
+#   verdad se reusan, sin el costo de memoria de bajar cache_min_size para toda la poblacion.
 # T_STORE lleva el nodo en `arg`; su lugar en el cache se reserva despues
-# (_resolve_stores!), solo si se usa la lista.
+# (_resolve_stores!).
 # `covered`: un ancestro chico ya va a guardar su cache en esta evaluacion. Entonces este
 # nodo no guarda ni se marca: la proxima vez se lee el ancestro y no se baja hasta aqui.
 # Sin esta regla, en profundidad 15 (S = 512) cada hijo guardaba cientos de subarboles
 # anidados y la memoria se disparaba (modelo en C++: 5.9 GB contra 2.0 GB con 2,000 arboles).
-function _compile!(tape::Vector{TapeOp}, g::Graph, n::Int32, id::Int32, S::Int, reuse::Int,
+function _compile!(tape::Vector{TapeOp}, graph::Graph, node::Int32, dataset_id::Int32,
+                   cache_min_size::Int, reuse::Int,
                    covered::Bool=false)
     #> Paso 1: nodo directo.
-    r = @inbounds g.nodes[n]
-    if _isdirect(r)
-        push!(tape, r.kind == K_VAR ? TapeOp(T_VAR, r.left, 0, 0.0) :
-                                      TapeOp(T_CONST, Int32(0), 0, r.value))
+    record = @inbounds graph.nodes[node]
+    if _isdirect(record)
+        push!(tape, record.kind == K_VAR ? TapeOp(T_VAR, record.left, 0, 0.0) :
+                                           TapeOp(T_CONST, Int32(0), 0, record.value))
         return nothing
     end
     #> Paso 2: cache completo. Se copia el bloque y el inicio desempacados a la instrucción,
     #> para que al ejecutarla no haya que volver a cache_off.
-    cid = @inbounds g.cache_id[n]
-    if cid == id
-        off = @inbounds g.cache_off[n]
-        push!(tape, TapeOp(T_CACHE, Int32(off >> 32), Int(off & 0xffffffff), 0.0))
+    cache_state = @inbounds graph.cache_id[node]
+    if cache_state == dataset_id
+        cache_offset = @inbounds graph.cache_off[node]
+        push!(tape, TapeOp(T_CACHE, Int32(cache_offset >> 32), Int(cache_offset & 0xffffffff), 0.0))
         return nothing
     end
-    #> small: ¿este nodo es "chico" y puede guardar al reusarse? No si un ancestro lo cubre,
+    #> is_small: ¿este nodo es "chico" y puede guardar al reusarse? No si un ancestro lo cubre,
     #> no si K = 0 (sin cache al reusarse) y solo si K <= tamaño < S.
-    small = !covered && reuse > 0 && reuse <= r.size < S
-    #> inside: ¿los hijos de este nodo quedan cubiertos? Sí si este nodo ya estaba cubierto,
+    is_small = !covered && reuse > 0 && reuse <= record.size < cache_min_size
+    #> children_covered: ¿los hijos de este nodo quedan cubiertos? Sí si este nodo ya estaba cubierto,
     #> o si es chico y ya era SEEN (es decir, va a guardar en esta evaluación).
-    inside = covered || (small && cid == SEEN)  # este nodo guardara: sus hijos no
+    children_covered = covered || (is_small && cache_state == SEEN)  # este nodo guardara: sus hijos no
     #> Paso 3: postfijo = hijo izquierdo, hijo derecho (si no es sqrt) y luego el operador.
     #> La recursión aquí solo traduce, no evalúa: se hace una vez por árbol, no por fila.
-    _compile!(tape, g, r.left, id, S, reuse, inside)
-    r.kind == OP_SQRT || _compile!(tape, g, r.right, id, S, reuse, inside)
-    push!(tape, TapeOp(_tape_code(r.kind), Int32(0), 0, 0.0))
-    #> store: ¿guardar el resultado de este nodo? Siempre si es grande. `cid == -id` es una
+    _compile!(tape, graph, record.left, dataset_id, cache_min_size, reuse, children_covered)
+    record.kind == OP_SQRT ||
+        _compile!(tape, graph, record.right, dataset_id, cache_min_size, reuse, children_covered)
+    push!(tape, TapeOp(_tape_code(record.kind), Int32(0), 0, 0.0))
+    #> must_store: ¿guardar el resultado de este nodo? Siempre si es grande.
+    #> `cache_state == -dataset_id` es una
     #> protección: en la práctica no ocurre, porque fitness limpia los caches a medias antes
     #> de traducir.
-    store = r.size >= S || cid == -id
+    must_store = record.size >= cache_min_size || cache_state == -dataset_id
     #> Nodo chico: si ya era SEEN, guarda (segunda vez); si no, se marca SEEN (primera vez).
     #> Si el mismo nodo aparece dos veces en este árbol, la segunda aparición ya lo ve SEEN y
     #> guarda; _resolve_stores! reserva su lugar una sola vez.
-    if !store && small
-        if cid == SEEN
-            store = true
+    if !must_store && is_small
+        if cache_state == SEEN
+            must_store = true
         else
-            @inbounds g.cache_id[n] = SEEN
+            @inbounds graph.cache_id[node] = SEEN
         end
     end
     #> T_STORE con el índice del nodo en `arg`; el lugar real se pone después.
-    store && push!(tape, TapeOp(T_STORE, n, 0, 0.0))
+    must_store && push!(tape, TapeOp(T_STORE, node, 0, 0.0))
     return nothing
 end
 
 #> _resolve_stores!: recorre la lista, y por cada T_STORE reserva el cache de su nodo,
 #> lo marca -id (llenándose), lo anota en `filling` y reescribe la instrucción con el
-#> bloque y el inicio. Se hace DESPUÉS de traducir y solo si la lista se va a usar: si
-#> fila por fila la lista resulta demasiado larga, no se reserva memoria en vano (la
-#> recursión reservará la suya para los nodos grandes).
+#> bloque y el inicio. Se hace DESPUÉS de traducir, justo antes de ejecutar la lista.
 # Reserva el cache de los nodos que se van a guardar y pone su lugar en la lista.
-function _resolve_stores!(tape::Vector{TapeOp}, g::Graph, id::Int32, rows::Int)
-    @inbounds for k in eachindex(tape)
-        op = tape[k]
-        op.code == T_STORE || continue
-        n = op.arg
+function _resolve_stores!(tape::Vector{TapeOp}, graph::Graph, dataset_id::Int32, rows::Int)
+    @inbounds for position in eachindex(tape)
+        instruction = tape[position]
+        instruction.code == T_STORE || continue
+        node = instruction.arg
         #> Si el nodo ya está en -id es porque aparece dos veces en la lista: ya tiene lugar.
-        if g.cache_id[n] != -id   # un nodo repetido en el arbol se reserva una sola vez
-            g.cache_off[n] = _new_slot!(g, rows)
-            g.cache_id[n] = -id
-            push!(g.filling, n)
+        if graph.cache_id[node] != -dataset_id   # un nodo repetido en el arbol se reserva una sola vez
+            graph.cache_off[node] = _new_slot!(graph, rows)
+            graph.cache_id[node] = -dataset_id
+            push!(graph.filling, node)
         end
-        off = g.cache_off[n]
-        tape[k] = TapeOp(T_STORE, Int32(off >> 32), Int(off & 0xffffffff), 0.0)
+        cache_offset = graph.cache_off[node]
+        tape[position] = TapeOp(T_STORE, Int32(cache_offset >> 32), Int(cache_offset & 0xffffffff), 0.0)
     end
     return nothing
-end
-
-#> _run_tape: máquina de pila para UNA fila. `sp` = cuántos valores hay en la pila (el
-#> tope es stack[sp]). Al terminar queda un solo valor: stack[1] = predicción de la fila.
-# Valor del arbol en la fila i recorriendo la lista con una pila.
-@inline function _run_tape(tape::Vector{TapeOp}, stack::Vector{Float64},
-                           blocks::Vector{Vector{Float64}}, x::Vector{Float64}, i::Int)::Float64
-    sp = 0
-    @inbounds for k in eachindex(tape)
-        op = tape[k]
-        c = op.code
-        if c == T_VAR
-            sp += 1
-            stack[sp] = x[op.arg]
-        elseif c == T_CONST
-            sp += 1
-            stack[sp] = op.value
-        elseif c == T_CACHE
-            sp += 1
-            stack[sp] = blocks[op.arg][op.start + i]
-        elseif c == T_STORE
-            blocks[op.arg][op.start + i] = stack[sp]
-        elseif c == T_SQRT
-            stack[sp] = protected_sqrt(stack[sp])
-        else
-            b = stack[sp]
-            sp -= 1
-            a = stack[sp]
-            stack[sp] = c == T_ADD ? a + b : c == T_SUB ? a - b : c == T_MUL ? a * b :
-                        protected_div(a, b)
-        end
-    end
-    #> Al final sp = 1: todo operador sacó dos valores y metió uno, y T_STORE no movió nada.
-    return @inbounds stack[1]
-end
-
-#> _fitness_tape: el mismo ciclo de filas que fitness (ver los comentarios de fitness
-#> sobre el corte temprano), pero cada predicción sale de _run_tape.
-#> stack_size = altura de la raíz + 2. Al evaluar en postfijo (izquierdo primero), la pila
-#> nunca tiene más de altura + 1 valores: una hoja usa 1, y un operador de altura h usa a
-#> lo más h para su hijo izquierdo y luego h + 1 mientras evalúa el derecho. El +2 deja
-#> uno de margen.
-# Mismo ciclo de filas que fitness, pero con la lista ya compilada en TAPE.
-function _fitness_tape(g::Graph, data::Dataset, id::Int32, rows::Int, width::Int,
-                       stack_size::Int, cut::Float64)::Float64
-    tape = TAPE
-    #> Ahora sí se reserva el cache de los T_STORE (la lista ya se va a usar).
-    _resolve_stores!(tape, g, id, rows)
-    stack = TAPE_STACK
-    length(stack) < stack_size && resize!(stack, stack_size)
-    blocks = g.blocks
-    total = 0.0
-    #> data.rows[i] es la fila i completa (acomodo por filas).
-    @inbounds for i in 1:rows
-        x = width == 0 ? ZERO_ROW : data.rows[i]
-        predicted = _run_tape(tape, stack, blocks, x, i)
-        difference = data.y[i] - predicted
-        squared = difference * difference
-        #> Un error no finito (Inf o NaN) hace que el MSE sea Inf: no tiene caso seguir. Los
-        #> caches a medias se descartan.
-        if !isfinite(squared)
-            _abandon_filling!(g)
-            return Inf
-        end
-        total += squared
-        if !isfinite(total) || total / rows > cut
-            _abandon_filling!(g)
-            return Inf
-        end
-    end
-    #> Todas las filas se calcularon: los caches que se llenaron pasan de -id a id.
-    for n in g.filling
-        @inbounds g.cache_id[n] = id  # cache completo para todas las filas
-    end
-    empty!(g.filling)
-    return total / rows
 end
 
 # --- Lista postfija con operaciones vectoriales (aprobadas por el profesor) ---------
@@ -1207,8 +1026,8 @@ end
 # de VECTOR_ROWS valores (la pila es un solo Vector: el lugar p ocupa
 # (p-1)*VECTOR_ROWS+1 .. p*VECTOR_ROWS). Son las mismas operaciones, y la suma del error se
 # hace fila por fila en el mismo orden, con el mismo corte: el MSE es identico bit a bit.
-# Como el costo de decidir cada instruccion se reparte entre las filas del vector, aqui
-# tambien conviene la lista en los arboles largos: no se usa TAPE_MAX.
+# El costo de decidir cada instruccion se reparte entre las filas del vector, asi que la
+# lista conviene tambien en los arboles largos.
 #> ------------------------------------------------------------------------------
 #> Operaciones vectoriales: cómo se acomoda la pila
 #> ------------------------------------------------------------------------------
@@ -1216,7 +1035,7 @@ end
 #> solo Vector{Float64}, partido en tramos de 64:
 #>    lugar 1 = stack[1:64]    lugar 2 = stack[65:128]    lugar 3 = stack[129:192] ...
 #>    lugar p = stack[(p-1)*64+1 : p*64]
-#> `sp` sigue contando lugares ocupados. Las 961 filas de dataset3a se recorren en 16
+#> `slots_used` cuenta los lugares ocupados. Las 961 filas de dataset3a se recorren en 16
 #> grupos: 15 de 64 filas (inicios 0, 64, ..., 896) y uno de 1 fila (la 961).
 #> Con un árbol de profundidad 12 la pila mide (12 + 2) x 64 x 8 bytes = 7 KB: cabe
 #> completa en la memoria caché L1 del procesador (no confundir con el cache de resultados
@@ -1225,84 +1044,86 @@ end
 #> más lento (en el modelo en C++).
 const VECTOR_ROWS = 64
 
-#> _run_tape_vector!: ejecuta la lista completa para las filas start+1 ... start+count.
-#> Al terminar, el lugar 1 (stack[1:count]) tiene las predicciones de esas filas.
-#> `start` cuenta desde 0 (filas ya procesadas) y `count` es 64, salvo en el último grupo.
-#> Cada instrucción es un ciclo `for k in 1:count` sobre memoria seguida: el compilador
+#> _run_tape_vector!: ejecuta la lista completa para las filas group_start+1 ...
+#> group_start+group_rows. Al terminar, el lugar 1 (stack[1:group_rows]) tiene las
+#> predicciones de esas filas. `group_start` cuenta desde 0 (filas ya procesadas) y
+#> `group_rows` es 64, salvo en el último grupo.
+#> Cada instrucción es un ciclo `for row in 1:group_rows` sobre memoria seguida: el compilador
 #> puede convertir esos ciclos en instrucciones SIMD (varias sumas de Float64 en una sola
 #> instrucción), y aun sin eso la ganancia principal es que "¿qué instrucción sigue?" se
 #> decide una vez por cada 64 filas y no en cada fila.
 function _run_tape_vector!(tape::Vector{TapeOp}, stack::Vector{Float64},
                           blocks::Vector{Vector{Float64}}, cols::Matrix{Float64},
-                          start::Int, count::Int)
-    B = VECTOR_ROWS
-    sp = 0
-    @inbounds for op in tape
-        c = op.code
-        #> Apilar: el lugar nuevo empieza en sp * B (justo después del último ocupado).
-        #> T_VAR copia la columna j de las filas del grupo: cols[start+1:start+count, j] está
+                          group_start::Int, group_rows::Int)
+    slot_size = VECTOR_ROWS
+    slots_used = 0
+    @inbounds for instruction in tape
+        code = instruction.code
+        #> Apilar: el lugar nuevo empieza en slots_used * slot_size (justo después del último ocupado).
+        #> T_VAR copia la columna `variable` de las filas del grupo: cols[group_start+1:group_start+group_rows, variable] está
         #> seguida en memoria porque Julia guarda las matrices por columnas.
-        if c == T_VAR
-            base = sp * B
-            sp += 1
-            j = Int(op.arg)
-            for k in 1:count
-                stack[base + k] = cols[start + k, j]
+        if code == T_VAR
+            slot_start = slots_used * slot_size
+            slots_used += 1
+            variable = Int(instruction.arg)
+            for row in 1:group_rows
+                stack[slot_start + row] = cols[group_start + row, variable]
             end
-        elseif c == T_CONST
-            base = sp * B
-            sp += 1
-            v = op.value
-            for k in 1:count
-                stack[base + k] = v
+        elseif code == T_CONST
+            slot_start = slots_used * slot_size
+            slots_used += 1
+            constant = instruction.value
+            for row in 1:group_rows
+                stack[slot_start + row] = constant
             end
-        #> T_CACHE: el cache del nodo está en block[op.start + fila]. `first = op.start + start`,
-        #> así que block[first + k] es la fila start + k.
-        elseif c == T_CACHE
-            base = sp * B
-            sp += 1
-            block = blocks[op.arg]
-            first = op.start + start
-            for k in 1:count
-                stack[base + k] = block[first + k]
+        #> T_CACHE: el cache del nodo está en block[instruction.start + fila].
+        #> `cache_start = instruction.start + group_start`, así que block[cache_start + row] es la
+        #> fila group_start + row.
+        elseif code == T_CACHE
+            slot_start = slots_used * slot_size
+            slots_used += 1
+            block = blocks[instruction.arg]
+            cache_start = instruction.start + group_start
+            for row in 1:group_rows
+                stack[slot_start + row] = block[cache_start + row]
             end
-        #> T_STORE: copia el lugar del tope (sp, que empieza en (sp-1)*B) al cache del nodo. No
-        #> cambia sp.
-        elseif c == T_STORE
-            base = (sp - 1) * B
-            block = blocks[op.arg]
-            first = op.start + start
-            for k in 1:count
-                block[first + k] = stack[base + k]
+        #> T_STORE: copia el lugar del tope (que empieza en (slots_used - 1) * slot_size) al cache
+        #> del nodo. No cambia slots_used.
+        elseif code == T_STORE
+            slot_start = (slots_used - 1) * slot_size
+            block = blocks[instruction.arg]
+            cache_start = instruction.start + group_start
+            for row in 1:group_rows
+                block[cache_start + row] = stack[slot_start + row]
             end
         #> T_SQRT: cambia el tope por su raíz protegida, fila por fila.
-        elseif c == T_SQRT
-            base = (sp - 1) * B
-            for k in 1:count
-                stack[base + k] = protected_sqrt(stack[base + k])
+        elseif code == T_SQRT
+            slot_start = (slots_used - 1) * slot_size
+            for row in 1:group_rows
+                stack[slot_start + row] = protected_sqrt(stack[slot_start + row])
             end
-        #> Binarios: right = lugar del tope (sp), left = el de abajo (sp - 1). El resultado se
-        #> escribe sobre left y sp baja en 1: igual que "sacar dos, meter uno". Hay un ciclo
+        #> Binarios: right_slot = lugar del tope, left_slot = el de abajo. El resultado se
+        #> escribe sobre left_slot y slots_used baja en 1: igual que "sacar dos, meter uno". Hay un ciclo
         #> separado por operador para que dentro del ciclo no haya ninguna decisión.
         else
-            right = (sp - 1) * B
-            sp -= 1
-            left = (sp - 1) * B
-            if c == T_ADD
-                for k in 1:count
-                    stack[left + k] = stack[left + k] + stack[right + k]
+            right_slot = (slots_used - 1) * slot_size
+            slots_used -= 1
+            left_slot = (slots_used - 1) * slot_size
+            if code == T_ADD
+                for row in 1:group_rows
+                    stack[left_slot + row] = stack[left_slot + row] + stack[right_slot + row]
                 end
-            elseif c == T_SUB
-                for k in 1:count
-                    stack[left + k] = stack[left + k] - stack[right + k]
+            elseif code == T_SUB
+                for row in 1:group_rows
+                    stack[left_slot + row] = stack[left_slot + row] - stack[right_slot + row]
                 end
-            elseif c == T_MUL
-                for k in 1:count
-                    stack[left + k] = stack[left + k] * stack[right + k]
+            elseif code == T_MUL
+                for row in 1:group_rows
+                    stack[left_slot + row] = stack[left_slot + row] * stack[right_slot + row]
                 end
             else
-                for k in 1:count
-                    stack[left + k] = protected_div(stack[left + k], stack[right + k])
+                for row in 1:group_rows
+                    stack[left_slot + row] = protected_div(stack[left_slot + row], stack[right_slot + row])
                 end
             end
         end
@@ -1310,55 +1131,54 @@ function _run_tape_vector!(tape::Vector{TapeOp}, stack::Vector{Float64},
     return nothing
 end
 
-#> _fitness_tape_vector: igual que _fitness_tape, pero en grupos de 64 filas:
+#> _fitness_tape_vector: el ciclo de filas de fitness, en grupos de 64 filas:
 #>   1. _run_tape_vector! calcula las 64 predicciones.
 #>   2. El error se suma FILA POR FILA, en el orden 1, 2, 3, ..., con las mismas revisiones
-#>      que fitness. Por eso la suma (y su redondeo) es la misma que fila por fila y el
+#>      que _reference_mse. Por eso la suma (y su redondeo) es la misma que con eval_row y el
 #>      corte ocurre en la misma fila: el MSE es idéntico bit a bit.
 #> Si hay corte a media tanda, se calcularon de más hasta 63 predicciones: no importa,
 #> porque el resultado es Inf y los caches a medias se descartan.
-# Mismo ciclo de filas que fitness, con las predicciones de VECTOR_ROWS filas a la vez.
-function _fitness_tape_vector(g::Graph, data::Dataset, id::Int32, rows::Int,
-                             stack_size::Int, cut::Float64)::Float64
+# Ciclo de filas de fitness, con las predicciones de VECTOR_ROWS filas a la vez.
+function _fitness_tape_vector(graph::Graph, data::Dataset, dataset_id::Int32, rows::Int,
+                             stack_slots::Int, cut::Float64)::Float64
     tape = TAPE
-    _resolve_stores!(tape, g, id, rows)
+    _resolve_stores!(tape, graph, dataset_id, rows)
     stack = TAPE_STACK
     #> La pila necesita 64 valores por lugar.
-    length(stack) < VECTOR_ROWS * stack_size && resize!(stack, VECTOR_ROWS * stack_size)
-    blocks, cols, y = g.blocks, data.cols, data.y
+    length(stack) < VECTOR_ROWS * stack_slots && resize!(stack, VECTOR_ROWS * stack_slots)
+    blocks, cols, y = graph.blocks, data.cols, data.y
     total = 0.0
-    for start in 0:VECTOR_ROWS:(rows - 1)
-        count = min(VECTOR_ROWS, rows - start)
-        _run_tape_vector!(tape, stack, blocks, cols, start, count)
-        #> stack[k] = predicción de la fila start + k (está en el lugar 1).
-        @inbounds for k in 1:count  # stack[1:count] = prediccion de las filas del vector
-            difference = y[start + k] - stack[k]
+    for group_start in 0:VECTOR_ROWS:(rows - 1)
+        group_rows = min(VECTOR_ROWS, rows - group_start)
+        _run_tape_vector!(tape, stack, blocks, cols, group_start, group_rows)
+        #> stack[row] = predicción de la fila group_start + row (está en el lugar 1).
+        @inbounds for row in 1:group_rows  # stack[1:group_rows] = prediccion de las filas del vector
+            difference = y[group_start + row] - stack[row]
             squared = difference * difference
             if !isfinite(squared)
-                _abandon_filling!(g)
+                _abandon_filling!(graph)
                 return Inf
             end
             total += squared
             if !isfinite(total) || total / rows > cut
-                _abandon_filling!(g)
+                _abandon_filling!(graph)
                 return Inf
             end
         end
     end
-    for n in g.filling
-        @inbounds g.cache_id[n] = id  # cache completo para todas las filas
+    for node in graph.filling
+        @inbounds graph.cache_id[node] = dataset_id  # cache completo para todas las filas
     end
-    empty!(g.filling)
+    empty!(graph.filling)
     return total / rows
 end
 
 #> ------------------------------------------------------------------------------
-#> fitness: el MSE de un árbol, y qué camino de evaluación se usa
+#> fitness: el MSE de un árbol
 #> ------------------------------------------------------------------------------
 #>   raíz directa (constante, variable o plegada)  -> se lee en cada fila, sin lista.
-#>   tape && vector (por omisión)                   -> lista + operaciones vectoriales.
-#>   tape, sin vector, lista <= TAPE_MAX            -> lista fila por fila.
-#>   cualquier otro caso                            -> recursión con cache (_eval).
+#>   cualquier otro árbol                          -> lista postfija + operaciones
+#>                                                    vectoriales (_fitness_tape_vector).
 #>
 #> Corte temprano (`cut`): por qué es exacto. Después de cada fila se revisa
 #> suma_parcial / filas_totales > cut. Las filas que faltan solo pueden SUMAR (cada error
@@ -1368,80 +1188,60 @@ end
 #> Se usa ">" y no ">=": un hijo con MSE exactamente igual al corte no se corta, porque un
 #> empate podría decidirse a su favor por el orden de creación.
 """
-MSE evaluando fila por fila (como el pseudocodigo del manual), con cache de resultados
-en los nodos de tamano >= cache_min_size (NO_CACHE lo desactiva). Mismas operaciones y
-mismo orden de suma que A y B: el MSE es identico bit a bit.
+MSE (como el pseudocodigo del manual): el arbol se traduce a una lista postfija y se
+evalua con operaciones vectoriales de VECTOR_ROWS filas; el error se suma fila por fila,
+en orden. Mismas operaciones y mismo orden de suma que A y B: el MSE es identico bit a bit.
 
-Con `tape = true`, el arbol se traduce antes a una lista postfija (si no pasa de TAPE_MAX
-instrucciones) y se recorre esa lista en cada fila. Con `reuse_min_size = K > 0`, los
-subarboles de K nodos o mas (y menos de cache_min_size) guardan cache la segunda vez que
-se evaluan. Con `vector = true` (y `tape = true`), la lista se recorre con operaciones
-vectoriales de VECTOR_ROWS filas, sin limite de largo. Ninguna cambia el MSE.
+Cache de resultados: los subarboles de tamano >= cache_min_size guardan su resultado desde
+la primera vez (NO_CACHE lo desactiva), y con `reuse_min_size = K > 0` los de K nodos o
+mas (y menos de cache_min_size) lo guardan la segunda vez que se evaluan. No cambia el MSE.
 
 Con `cut` finito, deja de evaluar en cuanto el MSE parcial (suma/n) supera `cut`: las
 filas restantes solo pueden sumar, asi que el MSE final seria mayor; devuelve +Inf.
 """
-function fitness(t::Tree, data::Dataset, cache_min_size::Integer=DEFAULT_CACHE_MIN_SIZE;
-                 cut::Float64=Inf, tape::Bool=false, reuse_min_size::Integer=0,
-                 vector::Bool=false)::Float64
+function fitness(tree::Tree, data::Dataset, cache_min_size::Integer=DEFAULT_CACHE_MIN_SIZE;
+                 cut::Float64=Inf, reuse_min_size::Integer=0)::Float64
     #> Asegura que existan los arreglos del cache.
-    g = _track!(t.g)
-    root = g.nodes[t.i]
+    graph = _track!(tree.graph)
+    root_record = graph.nodes[tree.root]
     width = nvariables(data)
     # Indices de variable validados UNA vez por arbol (el mayor esta en la raiz).
-    _maxvar(root) <= width || throw(ArgumentError("Indice de variable fuera del vector"))
+    _maxvar(root_record) <= width || throw(ArgumentError("Indice de variable fuera del vector"))
     #> Si una evaluación anterior se interrumpió con un error, aquí se limpian sus caches a
     #> medias. Por eso en _compile! nunca debería verse un -id.
-    _abandon_filling!(g)  # por si una evaluacion anterior se interrumpio
+    _abandon_filling!(graph)  # por si una evaluacion anterior se interrumpio
     rows = nrows(data)
-    id = Int32(data.id)
-    #> S se limita a 2^31: ningún tamaño (Int32) llega ahí, así que NO_CACHE sigue
-    #> significando "nadie guarda cache".
-    S = Int(min(cache_min_size, typemax(Int32) + 1))
-    direct = _isdirect(root)
-    if tape && !direct
+    dataset_id = Int32(data.id)
+    if !_isdirect(root_record)
+        #> S se limita a 2^31: ningún tamaño (Int32) llega ahí, así que NO_CACHE sigue
+        #> significando "nadie guarda cache".
+        clipped_min_size = Int(min(cache_min_size, typemax(Int32) + 1))
         #> Sin cache (NO_CACHE) tampoco hay cache al reusarse.
-        reuse = cache_min_size >= NO_CACHE ? 0 : Int(reuse_min_size)
+        reuse_size = cache_min_size >= NO_CACHE ? 0 : Int(reuse_min_size)
         empty!(TAPE)
         #> Traducción del árbol a lista (una vez por evaluación, no por fila).
-        _compile!(TAPE, g, t.i, id, S, reuse)
-        #> Con operaciones vectoriales no hay límite de largo de la lista.
-        vector && return _fitness_tape_vector(g, data, id, rows, Int(root.height) + 2, cut)
-        #> Fila por fila: la lista solo si es corta; si no, se sigue abajo con la recursión.
-        length(TAPE) <= TAPE_MAX &&
-            return _fitness_tape(g, data, id, rows, width, Int(root.height) + 2, cut)
+        _compile!(TAPE, graph, tree.root, dataset_id, clipped_min_size, reuse_size)
+        #> Ejecuta la lista con operaciones vectoriales (no hay límite de largo de la lista).
+        return _fitness_tape_vector(graph, data, dataset_id, rows, Int(root_record.height) + 2, cut)
     end
-    #> Camino de la recursión (o raíz directa): el ciclo de filas "clásico" del manual.
+    # Raiz que se lee directo (constante, variable o plegada): no hace falta lista.
+    #> Raíz directa: el ciclo de filas "clásico" del manual, leyendo el valor en cada fila.
     total = 0.0
     @inbounds for i in 1:rows
-        x = width == 0 ? ZERO_ROW : data.rows[i]
-        predicted = direct ? _direct(root, x) : _eval(g, t.i, x, i, id, rows, S)
-        difference = data.y[i] - predicted
+        row = width == 0 ? ZERO_ROW : data.rows[i]
+        difference = data.y[i] - _direct(root_record, row)
         squared = difference * difference
-        if !isfinite(squared)
-            _abandon_filling!(g)
-            return Inf
-        end
+        isfinite(squared) || return Inf
         total += squared
-        if !isfinite(total) || total / rows > cut
-            _abandon_filling!(g)
-            return Inf
-        end
+        (!isfinite(total) || total / rows > cut) && return Inf
     end
-    for n in g.filling
-        @inbounds g.cache_id[n] = id  # cache completo para todas las filas
-    end
-    empty!(g.filling)
     return total / rows
 end
 
 #> ------------------------------------------------------------------------------
 #> auto_cache_min_size: cómo se elige S
 #> ------------------------------------------------------------------------------
-#> 1. Punto de partida (lo más rápido medido con dataset3a):
-#>      con operaciones vectoriales: 2^(max_depth + 1) = 256, 1024 y 8192 en prof. 7, 9, 12
-#>      fila por fila: 16 (32 en profundidad >= 11; en profundidad 12 el paso 3 lo sube
-#>                     a 64)
+#> 1. Punto de partida: 2^(max_depth + 1) = 256, 1024 y 8192 en profundidades 7, 9 y 12.
 #>    Por qué 2^(max_depth + 1): un árbol de profundidad D tiene a lo más 2^(D + 1) - 1
 #>    nodos (el árbol binario completo), así que NINGÚN subárbol llega a S. Entonces nadie
 #>    guarda cache "de entrada": solo el cache al reusarse (K = 4) guarda los subárboles que
@@ -1460,36 +1260,32 @@ end
 #>    - 2 x N: padres e hijos.
 #>    - filas x 8: bytes del cache de un nodo.
 #> 3. Mientras la estimación pase de 4 x cache_mb, S se duplica.
-#> Ejemplos con N = 5000, cache_mb = 1024 (límite 4 GiB) y 961 filas:
-#>    fila por fila, D = 12: nodos_esperados = 2,602; con S = 32 la estimación es 5.8 GiB
-#>            (pasa) -> S = 64 (2.9 GiB).
-#>    vectorial, D = 12: S = 8192 da 0.02 GiB: nunca se duplica. Con S = 2^(D + 1) el
-#>            paso 3 prácticamente no actúa.
+#> Ejemplo con N = 5000, cache_mb = 1024 (límite 4 GiB), 961 filas y D = 12:
+#>    nodos_esperados = 2,602; S = 8192 da 0.02 GiB: nunca se duplica. Con S = 2^(D + 1)
+#>    el paso 3 prácticamente no actúa.
 #> La estimación es muy pesimista (supone que todos los árboles son grow_full); la
 #> memoria real la controla la compactación del grafo en full_gp.
 """
-Tamano minimo de subarbol que guarda cache desde que se crea. Fila por fila, lo mas rapido
-medido fue S = 16 (32 en profundidad >= 11). Con operaciones vectoriales (`vector`)
+Tamano minimo de subarbol que guarda cache desde que se crea. Con operaciones vectoriales
 recalcular es tan barato que S = 2^(max_depth + 1): ningun arbol llega a ese tamano (tiene a
 lo mas 2^(max_depth + 1) - 1 nodos), asi que solo guardan cache los subarboles que se reusan
-(`reuse_min_size`). Da 256, 1024 y 8192 en profundidades 7, 9 y 12; en 12 fue mas rapido en
-Julia que S = 256 (4 veces menos cache escrito, menos compactaciones), mismo resultado.
+(`reuse_min_size`). Da 256, 1024 y 8192 en profundidades 7, 9 y 12.
 S crece si la estimacion del cache pasa de 4 veces `cache_mb` megabytes (estimacion muy
 conservadora: poblacion + descendientes, arboles grow_full); la memoria real la acota la
 compactacion del grafo (cache > 2 * cache_mb).
 """
 function auto_cache_min_size(population::Integer, max_depth::Integer, rows::Integer,
-                             cache_mb::Integer; vector::Bool=false)
+                             cache_mb::Integer)
     cache_mb <= 0 && return NO_CACHE
     #> budget en bytes (cache_mb megabytes).
     budget = cache_mb * 2.0^20
-    expected_nodes = sum(1.8^k for k in 0:max_depth)
-    S = vector ? 2^(max_depth + 1) : max_depth >= 11 ? 32 : 16
+    expected_nodes = sum(1.8^level for level in 0:max_depth)
+    min_size = 2^(max_depth + 1)
     #> El tope 2^20 solo evita un ciclo infinito con números absurdos.
-    while S < 2^20 && 2.0 * population * expected_nodes / S * rows * 8.0 > 4.0 * budget
-        S *= 2
+    while min_size < 2^20 && 2.0 * population * expected_nodes / min_size * rows * 8.0 > 4.0 * budget
+        min_size *= 2
     end
-    return S
+    return min_size
 end
 
 # ---------------------------------------------------------------------------
@@ -1520,22 +1316,22 @@ end
 #> (Las variables son la excepción: son nodos compartidos que ya existían.)
 # El padre se reserva ANTES que sus hijos: el arbol queda en memoria en preorden. El
 # generador se consume igual que en A: operador, hijo izquierdo, hijo derecho.
-function _grow!(g::Graph, remaining::Int, nvars::Int, rng::AbstractRNG, full::Bool)::Int32
+function _grow!(graph::Graph, remaining::Int, nvars::Int, rng::AbstractRNG, full::Bool)::Int32
     if remaining == 0 || (!full && rand(rng, 0:3) == 0)
         if nvars == 0 || rand(rng, 0:1) == 0
-            return const_node(g, random_constant(rng))
+            return const_node(graph, random_constant(rng))
         end
-        return var_node(g, rand(rng, 1:nvars))
+        return var_node(graph, rand(rng, 1:nvars))
     end
-    op = RANDOM_OPS[rand(rng, 1:5)]
+    operator = RANDOM_OPS[rand(rng, 1:5)]
     #> Lugar apartado para el padre: todos los campos en 0 menos el operador.
-    me = _push!(g, NodeRec(Int32(0), Int32(0), Int32(0), Int16(0), op, 0x00, 0.0))
-    left = _grow!(g, remaining - 1, nvars, rng, full)
-    right = op == OP_SQRT ? Int32(0) : _grow!(g, remaining - 1, nvars, rng, full)
+    parent = _push!(graph, NodeRec(Int32(0), Int32(0), Int32(0), Int16(0), operator, 0x00, 0.0))
+    left = _grow!(graph, remaining - 1, nvars, rng, full)
+    right = operator == OP_SQRT ? Int32(0) : _grow!(graph, remaining - 1, nvars, rng, full)
     #> Ya con los hijos, se escribe el registro definitivo (tamaño, altura, plegado...). Es
     #> el único lugar donde se modifica un nodo ya agregado, y nadie lo ha usado todavía.
-    @inbounds g.nodes[me] = _op_record(g, op, left, right)
-    return me
+    @inbounds graph.nodes[parent] = _op_record(graph, operator, left, right)
+    return parent
 end
 
 _check_depth(depth::Integer) = depth >= 0 || throw(ArgumentError("La profundidad debe ser >= 0"))
@@ -1559,70 +1355,70 @@ end
 #> Nodos esperados de un grow_full(D): la suma de 1.8^k para k = 0..D (ver
 #> auto_cache_min_size). Se usa para reservar memoria por adelantado.
 "Nodos esperados de grow_full(depth): sum 1.8^k (operador binario 4/5, sqrt 1/5)."
-_expected_full_size(depth::Integer) = sum(1.8^k for k in 0:depth)
+_expected_full_size(depth::Integer) = sum(1.8^level for level in 0:depth)
 
 # ---------------------------------------------------------------------------
 # Navegacion y copia de camino
 # ---------------------------------------------------------------------------
 #> ------------------------------------------------------------------------------
-#> _node_at: encontrar el nodo número k (en preorden) sin recorrer el árbol
+#> _node_at: encontrar el nodo número position (en preorden) sin recorrer el árbol
 #> ------------------------------------------------------------------------------
 #> Preorden: 1 = raíz, luego todos los nodos del subárbol izquierdo, luego los del derecho
 #> (mismo orden que A usa para elegir el punto de corte). Ejemplo con (x1 + sqrt(x2)):
 #>    1: +    2: x1    3: sqrt    4: x2
 #> Como cada nodo sabe su tamaño, se baja directo: en cada paso se descuenta el nodo
-#> actual (k -= 1); si k cae dentro del tamaño del hijo izquierdo se baja a la izquierda;
-#> si no, se le resta ese tamaño y se baja a la derecha. Buscar k = 4:
-#>    en +   : k = 3; tamaño de x1 = 1; 3 > 1 -> k = 2, derecha (sqrt)
-#>    en sqrt: k = 1; tamaño de x2 = 1; 1 <= 1 -> izquierda (x2)      k = 1: es este.
+#> actual (position -= 1); si position cae dentro del tamaño del hijo izquierdo se baja a la izquierda;
+#> si no, se le resta ese tamaño y se baja a la derecha. Buscar position = 4:
+#>    en +   : position = 3; tamaño de x1 = 1; 3 > 1 -> position = 2, derecha (sqrt)
+#>    en sqrt: position = 1; tamaño de x2 = 1; 1 <= 1 -> izquierda (x2)      position = 1: es este.
 #> Cuesta O(profundidad), no O(tamaño). También devuelve la profundidad del nodo, que el
-#> crossover protegido necesita. En una raíz cuadrada nunca se baja a la derecha (k nunca
+#> crossover protegido necesita. En una raíz cuadrada nunca se baja a la derecha (position nunca
 #> pasa del tamaño del único hijo).
 "k-esimo nodo en PREORDEN (1 = raiz; luego subarbol izquierdo y derecho, como A) y su profundidad."
-function _node_at(nodes::Vector{NodeRec}, root::Int32, k::Int)
-    n = root
+function _node_at(nodes::Vector{NodeRec}, root::Int32, position::Int)
+    node = root
     depth = 0
-    while k > 1
-        r = @inbounds nodes[n]
-        k -= 1
-        left_size = Int(@inbounds(nodes[r.left]).size)
-        if k <= left_size
-            n = r.left
+    while position > 1
+        record = @inbounds nodes[node]
+        position -= 1
+        left_size = Int(@inbounds(nodes[record.left]).size)
+        if position <= left_size
+            node = record.left
         else
-            k -= left_size
-            n = r.right
+            position -= left_size
+            node = record.right
         end
         depth += 1
     end
-    return n, depth
+    return node, depth
 end
 
 #> ------------------------------------------------------------------------------
 #> _replace!: copia de camino
 #> ------------------------------------------------------------------------------
-#> Devuelve la raíz de un árbol NUEVO igual a `n` pero con el nodo k (preorden) cambiado
-#> por `sub`. Baja igual que _node_at, y al regresar crea un nodo nuevo por cada nivel del
+#> Devuelve la raíz de un árbol NUEVO igual a `node` pero con el nodo número `position`
+#> (preorden) cambiado por `replacement`. Baja igual que _node_at, y al regresar crea un nodo nuevo por cada nivel del
 #> camino: ese nodo nuevo apunta al hijo nuevo por un lado y al hijo VIEJO (compartido)
 #> por el otro. Ejemplo, cambiar x2 por 0.7 en (x1 + sqrt(x2)):
 #>    nuevo sqrt -> 0.7          (y queda plegado: su hijo es constante)
 #>    nuevo +    -> x1 (el mismo nodo de antes), nuevo sqrt
 #> Solo se crearon 2 nodos; el árbol original sigue intacto. Los nodos nuevos recalculan
-#> tamaño, altura y plegado (si `sub` es constante y el hermano también, el padre nuevo
+#> tamaño, altura y plegado (si `replacement` es constante y el hermano también, el padre nuevo
 #> queda plegado). Los nodos compartidos conservan su cache: por eso evaluar a un hijo es
 #> barato, casi todo ya está calculado.
-"Arbol igual a `n` con el k-esimo nodo (preorden) reemplazado por `sub`. Solo crea el camino."
-function _replace!(g::Graph, n::Int32, k::Int, sub::Int32)::Int32
-    #> k = 1: este es el nodo a reemplazar; el "nuevo subárbol" es `sub` mismo.
-    k == 1 && return sub
-    r = @inbounds g.nodes[n]
-    k -= 1
-    left_size = Int(@inbounds(g.nodes[r.left]).size)
-    if k <= left_size
-        new_left = _replace!(g, r.left, k, sub)
-        return _push!(g, _op_record(g, r.kind, new_left, r.right))
+"Arbol igual a `node` con el nodo numero `position` (preorden) cambiado por `replacement`. Solo crea el camino."
+function _replace!(graph::Graph, node::Int32, position::Int, replacement::Int32)::Int32
+    #> position = 1: este es el nodo a reemplazar; el "nuevo subárbol" es `replacement` mismo.
+    position == 1 && return replacement
+    record = @inbounds graph.nodes[node]
+    position -= 1
+    left_size = Int(@inbounds(graph.nodes[record.left]).size)
+    if position <= left_size
+        new_left = _replace!(graph, record.left, position, replacement)
+        return _push!(graph, _op_record(graph, record.kind, new_left, record.right))
     end
-    new_right = _replace!(g, r.right, k - left_size, sub)
-    return _push!(g, _op_record(g, r.kind, r.left, new_right))
+    new_right = _replace!(graph, record.right, position - left_size, replacement)
+    return _push!(graph, _op_record(graph, record.kind, record.left, new_right))
 end
 
 # ---------------------------------------------------------------------------
@@ -1632,13 +1428,14 @@ end
 #> pruebas). Orden del generador: punto en a, punto en b. hijo1 = a con su nodo i cambiado
 #> por el subárbol j de b; hijo2 = al revés. Los dos hijos comparten nodos con los padres.
 "Intercambia un subarbol de cada padre. Los padres no cambian (sus nodos son inmutables)."
-function crossover(a::Tree, b::Tree, rng::AbstractRNG)
-    g = _same_graph(a, b)
-    i = rand(rng, 1:node_count(a))
-    j = rand(rng, 1:node_count(b))
-    sub_a, _ = _node_at(g.nodes, a.i, i)
-    sub_b, _ = _node_at(g.nodes, b.i, j)
-    return Tree(g, _replace!(g, a.i, i, sub_b)), Tree(g, _replace!(g, b.i, j, sub_a))
+function crossover(parent_a::Tree, parent_b::Tree, rng::AbstractRNG)
+    graph = _same_graph(parent_a, parent_b)
+    point_a = rand(rng, 1:node_count(parent_a))
+    point_b = rand(rng, 1:node_count(parent_b))
+    sub_a, _ = _node_at(graph.nodes, parent_a.root, point_a)
+    sub_b, _ = _node_at(graph.nodes, parent_b.root, point_b)
+    return Tree(graph, _replace!(graph, parent_a.root, point_a, sub_b)),
+           Tree(graph, _replace!(graph, parent_b.root, point_b, sub_a))
 end
 
 #> mutation sin protección: primero sortea la profundidad del subárbol nuevo y lo crea,
@@ -1648,10 +1445,10 @@ end
 function mutation(parent::Tree, no_variables::Integer, rng::AbstractRNG,
                   new_subtree_max_depth::Integer=3)
     _check_depth(new_subtree_max_depth)
-    g = parent.g
-    replacement = _grow!(g, rand(rng, 0:Int(new_subtree_max_depth)), Int(no_variables), rng, false)
-    k = rand(rng, 1:node_count(parent))
-    return Tree(g, _replace!(g, parent.i, k, replacement))
+    graph = parent.graph
+    replacement = _grow!(graph, rand(rng, 0:Int(new_subtree_max_depth)), Int(no_variables), rng, false)
+    point = rand(rng, 1:node_count(parent))
+    return Tree(graph, _replace!(graph, parent.root, point, replacement))
 end
 
 #> _same_subtree: ¿dos subárboles son el mismo árbol? Primero el atajo (mismo índice);
@@ -1663,15 +1460,15 @@ end
 #> misma constante.) Hay una prueba con "(x1 + 0)" contra "(x1 + -0)".
 #> Las variables se comparan por su índice (left).
 "Dos subarboles son iguales: misma forma, mismos operadores, mismas variables y constantes con los mismos bits."
-function _same_subtree(nodes::Vector{NodeRec}, x::Int32, y::Int32)::Bool
-    x == y && return true
-    a = @inbounds nodes[x]
-    b = @inbounds nodes[y]
-    (a.kind == b.kind && a.size == b.size) || return false
-    a.kind == K_CONST && return reinterpret(UInt64, a.value) == reinterpret(UInt64, b.value)
-    a.kind == K_VAR && return a.left == b.left
-    _same_subtree(nodes, a.left, b.left) || return false
-    return a.right == 0 || _same_subtree(nodes, a.right, b.right)
+function _same_subtree(nodes::Vector{NodeRec}, node_x::Int32, node_y::Int32)::Bool
+    node_x == node_y && return true
+    record_x = @inbounds nodes[node_x]
+    record_y = @inbounds nodes[node_y]
+    (record_x.kind == record_y.kind && record_x.size == record_y.size) || return false
+    record_x.kind == K_CONST && return reinterpret(UInt64, record_x.value) == reinterpret(UInt64, record_y.value)
+    record_x.kind == K_VAR && return record_x.left == record_y.left
+    _same_subtree(nodes, record_x.left, record_y.left) || return false
+    return record_x.right == 0 || _same_subtree(nodes, record_x.right, record_y.right)
 end
 
 #> ------------------------------------------------------------------------------
@@ -1694,33 +1491,34 @@ end
 # Crossover protegido que ademas, con detect = true, avisa si un hijo es copia exacta de un
 # padre (COPY_PARENTS o COPY_SWAPPED) y en ese caso devuelve los padres mismos, sin crear
 # nodos. Solo compara: consume el generador igual y los hijos son los mismos arboles.
-function _protected_crossover(a::Tree, b::Tree, max_depth::Integer, rng::AbstractRNG,
+function _protected_crossover(parent_a::Tree, parent_b::Tree, max_depth::Integer, rng::AbstractRNG,
                               detect::Bool)
     _check_depth(max_depth)
-    (tree_depth(a) > max_depth || tree_depth(b) > max_depth) &&
+    (tree_depth(parent_a) > max_depth || tree_depth(parent_b) > max_depth) &&
         throw(ArgumentError("Un padre supera max_depth"))
-    g = _same_graph(a, b)
-    nodes = g.nodes
-    size_a, size_b = node_count(a), node_count(b)
+    graph = _same_graph(parent_a, parent_b)
+    nodes = graph.nodes
+    size_a, size_b = node_count(parent_a), node_count(parent_b)
     for _ in 1:PROTECTED_ATTEMPTS
-        i = rand(rng, 1:size_a)
-        j = rand(rng, 1:size_b)
-        sub_a, depth_a = _node_at(nodes, a.i, i)
-        sub_b, depth_b = _node_at(nodes, b.i, j)
+        point_a = rand(rng, 1:size_a)
+        point_b = rand(rng, 1:size_b)
+        sub_a, depth_a = _node_at(nodes, parent_a.root, point_a)
+        sub_b, depth_b = _node_at(nodes, parent_b.root, point_b)
         #> Revisión de profundidad en O(1): la profundidad la dio _node_at y la altura está en
         #> el registro del subárbol.
         if depth_a + Int(@inbounds(nodes[sub_b]).height) <= max_depth &&
            depth_b + Int(@inbounds(nodes[sub_a]).height) <= max_depth
             if detect
-                (i == 1 && j == 1) && return (b, a, COPY_SWAPPED)
-                _same_subtree(nodes, sub_a, sub_b) && return (a, b, COPY_PARENTS)
+                (point_a == 1 && point_b == 1) && return (parent_b, parent_a, COPY_SWAPPED)
+                _same_subtree(nodes, sub_a, sub_b) && return (parent_a, parent_b, COPY_PARENTS)
             end
-            return (Tree(g, _replace!(g, a.i, i, sub_b)), Tree(g, _replace!(g, b.i, j, sub_a)), COPY_NONE)
+            return (Tree(graph, _replace!(graph, parent_a.root, point_a, sub_b)),
+                    Tree(graph, _replace!(graph, parent_b.root, point_b, sub_a)), COPY_NONE)
         end
     end
     #> Los 128 intentos fallaron: intercambio de raíces. Sin detect se reporta COPY_NONE
     #> (los árboles son los mismos de todos modos; solo cambia que se evaluarán).
-    return (b, a, detect ? COPY_SWAPPED : COPY_NONE)
+    return (parent_b, parent_a, detect ? COPY_SWAPPED : COPY_NONE)
 end
 
 #> depth_protected_crossover: la versión pública, sin detección.
@@ -1729,9 +1527,9 @@ Crossover cuyos hijos no superan max_depth: el intercambio i <-> j es valido si
 prof_A(i) + altura_B(j) <= max y prof_B(j) + altura_A(i) <= max (misma regla que A
 y B: 128 intentos y, si ninguno sirve, intercambio de raices).
 """
-function depth_protected_crossover(a::Tree, b::Tree, max_depth::Integer, rng::AbstractRNG)
-    c1, c2, _ = _protected_crossover(a, b, max_depth, rng, false)
-    return c1, c2
+function depth_protected_crossover(parent_a::Tree, parent_b::Tree, max_depth::Integer, rng::AbstractRNG)
+    child1, child2, _ = _protected_crossover(parent_a, parent_b, max_depth, rng, false)
+    return child1, child2
 end
 
 #> _protected_mutation: orden del generador (el de A): punto k, profundidad del subárbol
@@ -1745,13 +1543,13 @@ function _protected_mutation(parent::Tree, no_variables::Integer, max_depth::Int
                              rng::AbstractRNG, detect::Bool)
     _check_depth(max_depth)
     tree_depth(parent) > max_depth && throw(ArgumentError("El padre supera max_depth"))
-    g = parent.g
-    k = rand(rng, 1:node_count(parent))
-    old, depth = _node_at(g.nodes, parent.i, k)
-    budget = Int(max_depth) - depth
-    replacement = _grow!(g, rand(rng, 0:budget), Int(no_variables), rng, false)
-    (detect && _same_subtree(g.nodes, old, replacement)) && return (parent, true)
-    return (Tree(g, _replace!(g, parent.i, k, replacement)), false)
+    graph = parent.graph
+    point = rand(rng, 1:node_count(parent))
+    old_subtree, point_depth = _node_at(graph.nodes, parent.root, point)
+    budget = Int(max_depth) - point_depth
+    replacement = _grow!(graph, rand(rng, 0:budget), Int(no_variables), rng, false)
+    (detect && _same_subtree(graph.nodes, old_subtree, replacement)) && return (parent, true)
+    return (Tree(graph, _replace!(graph, parent.root, point, replacement)), false)
 end
 
 "Mutacion cuyo subarbol nuevo cabe en el presupuesto de profundidad restante."
@@ -1769,9 +1567,11 @@ end
 #> Base.@kwdef permite crearla con nombres y valores por omisión:
 #>    GPOptions(population_size=5000, max_depth=12, generations=30, seed=5)
 #> Los campos que no se den toman el valor de aquí. main.jl traduce las banderas de la
-#> línea de comandos (--no-fold, --no-cut, --no-vector, ...) a estos campos.
-#> Todas las opciones de velocidad (de fold_constants a vector) se pueden apagar y NINGUNA
-#> cambia el resultado: las pruebas corren el GP con cada una apagada y comparan.
+#> línea de comandos (--no-cut, --no-order, --no-dup, --reuse-min-size, ...) a estos campos.
+#> Las opciones de velocidad que quedan (early_cut, order_by_parent, skip_duplicates,
+#> reuse_min_size) se pueden apagar y NINGUNA cambia el resultado: las pruebas corren el
+#> GP con cada una apagada y comparan. El plegado, la lista postfija y las operaciones
+#> vectoriales ya no son opciones: siempre están activos.
 Base.@kwdef struct GPOptions
     #> population_size (N): debe ser múltiplo de 4 (N/4 crossovers dan N/2 hijos, más N/2
     #> mutaciones, y sobrevive la mitad).
@@ -1787,7 +1587,6 @@ Base.@kwdef struct GPOptions
     cache_mb::Int = 1024         # presupuesto aproximado del cache de resultados
     #> cache_min_size (S): 0 = elegirlo con auto_cache_min_size; un número = usar ese.
     cache_min_size::Int = 0      # 0 = automatico segun cache_mb; NO_CACHE = sin cache
-    fold_constants::Bool = true  # plegado de constantes (--no-fold lo apaga)
     #> early_cut: corte temprano exacto (ver fitness y _score_child!).
     early_cut::Bool = true       # corte temprano exacto (--no-cut lo apaga)
     #> order_by_parent: evaluar primero los hijos de los mejores padres para que el umbral del
@@ -1796,12 +1595,9 @@ Base.@kwdef struct GPOptions
     #> skip_duplicates: si un hijo es copia exacta de un padre, recibe el MSE del padre sin
     #> evaluarse (ver _protected_crossover y _score_copy!).
     skip_duplicates::Bool = true # un hijo identico a su padre recibe su MSE sin evaluarse (--no-dup)
-    tape::Bool = true            # evaluar con lista postfija (--no-tape la apaga)
     #> reuse_min_size (K): subárboles de K nodos o más (y menos de S) guardan cache la segunda
-    #> vez que se evalúan. 0 lo apaga. Solo funciona con tape = true.
+    #> vez que se evalúan. 0 lo apaga.
     reuse_min_size::Int = 4      # subarboles de este tamano o mas guardan cache al reusarse (0 = no)
-    #> vector: operaciones vectoriales de 64 filas. Solo tiene efecto con tape = true.
-    vector::Bool = true          # operaciones vectoriales sobre la lista (--no-vector: fila por fila)
     #> on_generation: `Any` porque puede ser cualquier función o `nothing`.
     # Funcion (generacion, mejor_mse) llamada al terminar cada generacion (0 = poblacion
     # inicial), para mostrar el avance en vivo. No toca el generador: el GP da lo mismo.
@@ -1824,60 +1620,60 @@ struct Individual
     tree::Int32  # raiz dentro del grafo de la corrida
 end
 
-_score(ind::Individual) = ind.score
+_score(individual::Individual) = individual.score
 
 #> ------------------------------------------------------------------------------
 #> _record_best!: el umbral del corte temprano
 #> ------------------------------------------------------------------------------
-#> Sobreviven N/2 hijos (cap = half). Mientras se evalúan, `h` guarda los cap MEJORES
-#> (menores) MSE vistos hasta ahora, en un montículo de máximos: h[1] es el mayor de
-#> ellos, o sea el "cap-ésimo mejor". Un hijo cuyo MSE pase de h[1] tiene ya cap hijos
+#> Sobreviven N/2 hijos (cap = half). Mientras se evalúan, `heap` guarda los cap MEJORES
+#> (menores) MSE vistos hasta ahora, en un montículo de máximos: heap[1] es el mayor de
+#> ellos, o sea el "cap-ésimo mejor". Un hijo cuyo MSE pase de heap[1] tiene ya cap hijos
 #> estrictamente mejores, así que no puede quedar entre los sobrevivientes: es seguro
-#> cortarlo. h[1] solo puede bajar conforme llegan hijos, así que el corte se vuelve cada
+#> cortarlo. heap[1] solo puede bajar conforme llegan hijos, así que el corte se vuelve cada
 #> vez más estricto.
-#> Montículo en un arreglo (índices desde 1): los hijos de la posición k están en 2k y
-#> 2k + 1, y su padre en k >> 1 (= k ÷ 2). Cada padre es >= que sus hijos.
+#> Montículo en un arreglo (índices desde 1): los hijos de la posición p están en 2p y
+#> 2p + 1, y su padre en p >> 1 (= p ÷ 2). Cada padre es >= que sus hijos.
 #>   - Si aún no está lleno: se agrega al final y "sube" mientras sea mayor que su padre.
-#>   - Si está lleno y s < h[1]: s reemplaza a la raíz (el peor de los mejores sale) y
+#>   - Si está lleno y score < heap[1]: score reemplaza a la raíz (el peor de los mejores sale) y
 #>     "baja" intercambiándose con su hijo mayor mientras sea menor que él.
 #> Cada operación cuesta O(log N).
-# Monticulo de maximos con los `cap` mejores MSE de los hijos ya evaluados. h[1] es el
+# Monticulo de maximos con los `cap` mejores MSE de los hijos ya evaluados. heap[1] es el
 # (cap)-esimo mejor: solo puede bajar conforme llegan hijos.
-function _record_best!(h::Vector{Float64}, s::Float64, cap::Int)
-    if length(h) < cap
-        push!(h, s)
-        k = length(h)
-        @inbounds while k > 1
-            parent = k >> 1
-            h[parent] >= h[k] && break
-            h[parent], h[k] = h[k], h[parent]
-            k = parent
+function _record_best!(heap::Vector{Float64}, score::Float64, cap::Int)
+    if length(heap) < cap
+        push!(heap, score)
+        position = length(heap)
+        @inbounds while position > 1
+            parent = position >> 1
+            heap[parent] >= heap[position] && break
+            heap[parent], heap[position] = heap[position], heap[parent]
+            position = parent
         end
-    elseif s < h[1]
-        h[1] = s
-        n = length(h)
-        k = 1
+    elseif score < heap[1]
+        heap[1] = score
+        heap_size = length(heap)
+        position = 1
         @inbounds while true
-            c = 2k
-            c > n && break
-            (c < n && h[c + 1] > h[c]) && (c += 1)
-            h[k] >= h[c] && break
-            h[k], h[c] = h[c], h[k]
-            k = c
+            child = 2position
+            child > heap_size && break
+            (child < heap_size && heap[child + 1] > heap[child]) && (child += 1)
+            heap[position] >= heap[child] && break
+            heap[position], heap[child] = heap[child], heap[position]
+            position = child
         end
     end
-    return h
+    return heap
 end
 
 #> _score_child!: evalúa un hijo con el corte del momento. El corte solo existe cuando el
 #> montículo ya está lleno (ya hay N/2 hijos evaluados); antes es Inf (sin corte). Luego
 #> registra el resultado: un hijo cortado (Inf) no cambia el montículo.
-function _score_child!(heap::Vector{Float64}, t::Tree, data::Dataset, S::Int, half::Int,
-                       early_cut::Bool, tape::Bool, reuse::Int, vector::Bool)
+function _score_child!(heap::Vector{Float64}, tree::Tree, data::Dataset, cache_min_size::Int, half::Int,
+                       early_cut::Bool, reuse_min_size::Int)
     cut = (early_cut && length(heap) == half) ? @inbounds(heap[1]) : Inf
-    s = fitness(t, data, S; cut=cut, tape=tape, reuse_min_size=reuse, vector=vector)
-    _record_best!(heap, s, half)
-    return s
+    score = fitness(tree, data, cache_min_size; cut=cut, reuse_min_size=reuse_min_size)
+    _record_best!(heap, score, half)
+    return score
 end
 
 #> _score_copy!: el hijo es el mismo árbol que un padre, así que fitness daría el MSE del
@@ -1892,9 +1688,9 @@ end
 # +Inf justo cuando el MSE pasa del corte.
 function _score_copy!(heap::Vector{Float64}, parent_mse::Float64, half::Int, early_cut::Bool)
     cut = (early_cut && length(heap) == half) ? @inbounds(heap[1]) : Inf
-    s = parent_mse > cut ? Inf : parent_mse
-    _record_best!(heap, s, half)
-    return s
+    score = parent_mse > cut ? Inf : parent_mse
+    _record_best!(heap, score, half)
+    return score
 end
 
 #> ------------------------------------------------------------------------------
@@ -1903,55 +1699,59 @@ end
 #> El grafo solo crece: cada generación agrega los nodos de los hijos y sus caches, y
 #> los hijos que no sobreviven quedan como basura dentro de los arreglos. Cuando el cache
 #> pasa de 2 x cache_mb, full_gp crea un grafo nuevo con SOLO los árboles vivos:
-#>   - `map[n]` = índice nuevo del nodo viejo n (0 = aún no copiado). Con eso un nodo
+#>   - `new_index_of[node]` = índice nuevo del nodo viejo `node` (0 = aún no copiado). Con eso un nodo
 #>     compartido por muchos árboles se copia una sola vez: se conserva lo que comparten.
 #>   - Se copian los caches completos (estado id) para no recalcularlos.
 #>   - No se copian los SEEN ni caches de otros datasets: solo cuesta algo de velocidad.
 #> El grafo viejo deja de usarse y el recolector de basura libera sus nodos y bloques.
 # Copia los arboles vivos (y su cache completo) a un grafo nuevo, conservando lo que
 # comparten. Se usa en corridas largas para que la memoria no crezca sin limite.
-function _compact(g::Graph, population::Vector{Individual}, data::Dataset)
-    newg = _track!(Graph(fold=g.fold))
-    map = zeros(Int32, length(g.nodes))
+function _compact(old_graph::Graph, population::Vector{Individual}, data::Dataset)
+    new_graph = _track!(Graph())
+    new_index_of = zeros(Int32, length(old_graph.nodes))
     rows = nrows(data)
-    id = Int32(data.id)
-    for k in eachindex(population)
-        ind = population[k]
-        population[k] = Individual(ind.score, _copy_into!(newg, g, ind.tree, map, rows, id))
+    dataset_id = Int32(data.id)
+    for position in eachindex(population)
+        individual = population[position]
+        new_root = _copy_into!(new_graph, old_graph, individual.tree, new_index_of, rows, dataset_id)
+        population[position] = Individual(individual.score, new_root)
     end
-    return newg
+    return new_graph
 end
 
 #> _copy_into!: copia recursiva de un nodo (y su subárbol) al grafo nuevo.
-function _copy_into!(newg::Graph, g::Graph, n::Int32, map::Vector{Int32}, rows::Int, id::Int32)::Int32
+function _copy_into!(new_graph::Graph, old_graph::Graph, node::Int32, new_index_of::Vector{Int32},
+                     rows::Int, dataset_id::Int32)::Int32
     #> Ya copiado (lo comparte otro árbol vivo): se devuelve el mismo índice nuevo.
-    m = map[n]
-    m != 0 && return m
-    r = g.nodes[n]
-    if r.kind == K_CONST
-        m = const_node(newg, r.value)
-    elseif r.kind == K_VAR
-        m = var_node(newg, r.left)
+    new_node = new_index_of[node]
+    new_node != 0 && return new_node
+    record = old_graph.nodes[node]
+    if record.kind == K_CONST
+        new_node = const_node(new_graph, record.value)
+    elseif record.kind == K_VAR
+        new_node = var_node(new_graph, record.left)
     else
         #> Igual que en _grow!: se aparta el lugar del padre antes de copiar a sus hijos (el árbol
         #> copiado queda en preorden). Por un momento el registro tiene los índices VIEJOS de sus
         #> hijos; se corrigen dos líneas abajo.
-        m = _push!(newg, r)  # reservado en preorden; los hijos se corrigen abajo
-        l = _copy_into!(newg, g, r.left, map, rows, id)
-        rr = r.right == 0 ? Int32(0) : _copy_into!(newg, g, r.right, map, rows, id)
-        newg.nodes[m] = NodeRec(l, rr, r.size, r.height, r.kind, r.flags, r.value)
+        new_node = _push!(new_graph, record)  # reservado en preorden; los hijos se corrigen abajo
+        new_left = _copy_into!(new_graph, old_graph, record.left, new_index_of, rows, dataset_id)
+        new_right = record.right == 0 ? Int32(0) :
+                    _copy_into!(new_graph, old_graph, record.right, new_index_of, rows, dataset_id)
+        new_graph.nodes[new_node] = NodeRec(new_left, new_right, record.size, record.height,
+                                            record.kind, record.flags, record.value)
         #> Si el nodo tenía cache completo: se reserva lugar en el grafo nuevo y se copian sus
         #> `rows` valores con copyto!(destino, inicio_destino, origen, inicio_origen, cantidad).
-        if g.cache_id[n] == id
-            newg.cache_off[m] = _new_slot!(newg, rows)
-            dst, dstart = _cache_ref(newg, m)
-            src, sstart = _cache_ref(g, n)
-            copyto!(dst, dstart + 1, src, sstart + 1, rows)
-            newg.cache_id[m] = id
+        if old_graph.cache_id[node] == dataset_id
+            new_graph.cache_off[new_node] = _new_slot!(new_graph, rows)
+            new_block, new_start = _cache_ref(new_graph, new_node)
+            old_block, old_start = _cache_ref(old_graph, node)
+            copyto!(new_block, new_start + 1, old_block, old_start + 1, rows)
+            new_graph.cache_id[new_node] = dataset_id
         end
     end
-    map[n] = m
-    return m
+    new_index_of[node] = new_node
+    return new_node
 end
 #> ==============================================================================
 #> full_gp: el algoritmo completo (el mismo que A y B)
@@ -1974,10 +1774,10 @@ end
 #> "##" al inicio de una línea marca el inicio de una celda de código.)
 ##¡full_gp
 function full_gp(data::Dataset, options::GPOptions)
-    N = options.population_size
+    population_size = options.population_size
     #> Validaciones: dataset con variables, N múltiplo de 4, profundidad y generaciones >= 0.
     nvariables(data) > 0 || throw(ArgumentError("Se necesita un dataset con variables"))
-    (N >= 4 && N % 4 == 0) ||
+    (population_size >= 4 && population_size % 4 == 0) ||
         throw(ArgumentError("population_size debe ser multiplo de 4 y >= 4"))
     _check_depth(options.max_depth)
     options.generations >= 0 || throw(ArgumentError("generations debe ser >= 0"))
@@ -1985,36 +1785,34 @@ function full_gp(data::Dataset, options::GPOptions)
     #> + misma semilla + mismo orden de consumo = mismos números = misma corrida.
     rng = Xoshiro(options.seed)
     nvars, max_depth = nvariables(data), options.max_depth
-    #> S: el que se pidió, o el automático. vector solo cuenta si también hay lista postfija
-    #> (las operaciones vectoriales trabajan sobre la lista).
-    S = options.cache_min_size > 0 ? options.cache_min_size :
-        auto_cache_min_size(N, max_depth, nrows(data), options.cache_mb; vector=options.tape && options.vector)
+    #> S: el que se pidió, o el automático (auto_cache_min_size).
+    cache_min_size = options.cache_min_size > 0 ? options.cache_min_size :
+        auto_cache_min_size(population_size, max_depth, nrows(data), options.cache_mb)
     #> half = N/2: cuántos padres y cuántos hijos sobreviven, y el tamaño del montículo.
-    half = N ÷ 2
+    half = population_size ÷ 2
     # Grafo propio de la corrida; se reserva memoria para que no se copie al crecer.
-    g = _track!(Graph(fold=options.fold_constants))
+    graph = _track!(Graph())
     #> sizehint!: se le avisa al arreglo cuántos elementos tendrá, para que reserve memoria
     #> de una vez. Si no, al llenarse se copiaría completo a uno del doble de tamaño, varias
     #> veces (y con millones de nodos esas copias se notan). La cuenta: población inicial
     #> (con 10% de margen) + por generación N hijos con unos 2 x profundidad + 16 nodos nuevos
     #> cada uno (camino copiado y subárbol de mutación) + 1024 de margen.
-    expected = ceil(Int, 1.1 * N * _expected_full_size(max_depth)) +
-               options.generations * N * (2 * max_depth + 16) + 1024
-    sizehint!(g.nodes, expected)
-    sizehint!(g.cache_id, expected)
-    sizehint!(g.cache_off, expected)
+    expected = ceil(Int, 1.1 * population_size * _expected_full_size(max_depth)) +
+               options.generations * population_size * (2 * max_depth + 16) + 1024
+    sizehint!(graph.nodes, expected)
+    sizehint!(graph.cache_id, expected)
+    sizehint!(graph.cache_off, expected)
     #> compact_values: el límite en número de valores Float64 (2 x cache_mb MB / 8 bytes).
     # Corridas largas: compactar cuando el cache ocupa el doble del presupuesto.
     compact_values = options.cache_mb > 0 ? 2 * options.cache_mb * 2^20 ÷ 8 : typemax(Int)
 
     population = Individual[]
-    sizehint!(population, N)
+    sizehint!(population, population_size)
     #> Población inicial: todos grow_full (como A), evaluados sin corte (cut = Inf por omisión).
-    for _ in 1:N
-        root = _grow!(g, max_depth, nvars, rng, true)
-        push!(population, Individual(fitness(Tree(g, root), data, S; tape=options.tape,
-                                             reuse_min_size=options.reuse_min_size,
-                                             vector=options.vector), root))
+    for _ in 1:population_size
+        root = _grow!(graph, max_depth, nvars, rng, true)
+        push!(population, Individual(fitness(Tree(graph, root), data, cache_min_size;
+                                             reuse_min_size=options.reuse_min_size), root))
     end
 
     #> Arreglos de trabajo, creados una vez y reutilizados en cada generación:
@@ -2026,18 +1824,18 @@ function full_gp(data::Dataset, options::GPOptions)
     #>   evaluation_order        permutación de 1:N con el orden de evaluación.
     #>   heap                    montículo del corte temprano.
     history = Float64[]
-    pool = Vector{Int32}(undef, N)
-    pool_score = Vector{Float64}(undef, N)  # MSE de cada ganador del torneo
+    pool = Vector{Int32}(undef, population_size)
+    pool_score = Vector{Float64}(undef, population_size)  # MSE de cada ganador del torneo
     offspring = Individual[]
-    sizehint!(offspring, N)
+    sizehint!(offspring, population_size)
     heap = Float64[]
     sizehint!(heap, half)
-    children = Vector{Int32}(undef, N)        # hijos en orden de creacion
-    parent_score = Vector{Float64}(undef, N)  # MSE del padre del que hereda la raiz
-    child_score = Vector{Float64}(undef, N)
-    copy_score = Vector{Float64}(undef, N)    # MSE del padre si el hijo es su copia (NaN = evaluar)
+    children = Vector{Int32}(undef, population_size)        # hijos en orden de creacion
+    parent_score = Vector{Float64}(undef, population_size)  # MSE del padre del que hereda la raiz
+    child_score = Vector{Float64}(undef, population_size)
+    copy_score = Vector{Float64}(undef, population_size)    # MSE del padre si el hijo es su copia (NaN = evaluar)
     detect = options.skip_duplicates
-    evaluation_order = Vector{Int}(undef, N)
+    evaluation_order = Vector{Int}(undef, population_size)
     #> La generación 0 es la población inicial. En la última vuelta solo se registra el
     #> historial y se sale (por eso hay generations + 1 valores en el historial).
     for generation in 0:options.generations
@@ -2045,11 +1843,11 @@ function full_gp(data::Dataset, options::GPOptions)
         options.on_generation === nothing || options.on_generation(generation, history[end])
         generation == options.generations && break
 
-        for i in 1:N  # torneo binario repetido
-            a = population[rand(rng, 1:N)]
-            b = population[rand(rng, 1:N)]
-            #> Empate: gana `a` (el primero sorteado), igual que en A.
-            winner = a.score <= b.score ? a : b
+        for i in 1:population_size  # torneo binario repetido
+            contender_a = population[rand(rng, 1:population_size)]
+            contender_b = population[rand(rng, 1:population_size)]
+            #> Empate: gana `contender_a` (el primero sorteado), igual que en A.
+            winner = contender_a.score <= contender_b.score ? contender_a : contender_b
             pool[i] = winner.tree
             pool_score[i] = winner.score
         end
@@ -2060,38 +1858,39 @@ function full_gp(data::Dataset, options::GPOptions)
         # de ningun sobreviviente ni el orden de creacion (que decide los empates).
         empty!(offspring)
         empty!(heap)
-        #> k cuenta los hijos creados (1 a N).
-        k = 0
-        for _ in 1:(N ÷ 4)  # N/2 hijos por crossover
-            j1 = rand(rng, 1:N)
-            j2 = rand(rng, 1:N)
+        #> child_count cuenta los hijos creados (1 a N).
+        child_count = 0
+        for _ in 1:(population_size ÷ 4)  # N/2 hijos por crossover
+            parent_slot1 = rand(rng, 1:population_size)
+            parent_slot2 = rand(rng, 1:population_size)
             #> Crossover protegido con detección de copias.
-            c1, c2, copied = _protected_crossover(Tree(g, pool[j1]), Tree(g, pool[j2]), max_depth,
-                                                  rng, detect)
-            k += 1
-            children[k] = c1.i
+            child1, child2, copy_kind = _protected_crossover(Tree(graph, pool[parent_slot1]),
+                                                             Tree(graph, pool[parent_slot2]), max_depth,
+                                                             rng, detect)
+            child_count += 1
+            children[child_count] = child1.root
             #> parent_score: el hijo 1 hereda la raíz de p1 (salvo que se haya cambiado la raíz
             #> completa); el MSE de p1 sirve como estimación de qué tan bueno será. Solo se usa para
             #> ORDENAR la evaluación, así que una mala estimación no cambia ningún resultado.
-            parent_score[k] = pool_score[j1]  # c1 conserva la raiz de p1
+            parent_score[child_count] = pool_score[parent_slot1]  # child1 conserva la raiz de su primer padre
             #> copy_score: COPY_PARENTS -> hijo 1 = p1; COPY_SWAPPED -> hijo 1 = p2; si no, NaN
             #> (hay que evaluarlo). Para el hijo 2 es al revés.
-            copy_score[k] = copied == COPY_PARENTS ? pool_score[j1] :
-                            copied == COPY_SWAPPED ? pool_score[j2] : NaN
-            k += 1
-            children[k] = c2.i
-            parent_score[k] = pool_score[j2]
-            copy_score[k] = copied == COPY_PARENTS ? pool_score[j2] :
-                            copied == COPY_SWAPPED ? pool_score[j1] : NaN
+            copy_score[child_count] = copy_kind == COPY_PARENTS ? pool_score[parent_slot1] :
+                                      copy_kind == COPY_SWAPPED ? pool_score[parent_slot2] : NaN
+            child_count += 1
+            children[child_count] = child2.root
+            parent_score[child_count] = pool_score[parent_slot2]
+            copy_score[child_count] = copy_kind == COPY_PARENTS ? pool_score[parent_slot2] :
+                                      copy_kind == COPY_SWAPPED ? pool_score[parent_slot1] : NaN
         end
         #> Mutaciones protegidas: si el subárbol nuevo es igual al viejo, el hijo es el padre.
-        for _ in 1:(N ÷ 2)  # N/2 hijos por mutacion
-            j = rand(rng, 1:N)
-            m, same = _protected_mutation(Tree(g, pool[j]), nvars, max_depth, rng, detect)
-            k += 1
-            children[k] = m.i
-            parent_score[k] = pool_score[j]
-            copy_score[k] = same ? pool_score[j] : NaN
+        for _ in 1:(population_size ÷ 2)  # N/2 hijos por mutacion
+            parent_slot = rand(rng, 1:population_size)
+            mutant, is_copy = _protected_mutation(Tree(graph, pool[parent_slot]), nvars, max_depth, rng, detect)
+            child_count += 1
+            children[child_count] = mutant.root
+            parent_score[child_count] = pool_score[parent_slot]
+            copy_score[child_count] = is_copy ? pool_score[parent_slot] : NaN
         end
         #> Orden de evaluación: por MSE del padre, de menor a mayor. sortperm! no mueve a los
         #> hijos: llena evaluation_order con los índices en ese orden. MergeSort es estable (a
@@ -2105,18 +1904,18 @@ function full_gp(data::Dataset, options::GPOptions)
         if options.order_by_parent
             sortperm!(evaluation_order, parent_score; alg=MergeSort)  # estable
         else
-            evaluation_order .= 1:N  # orden de creacion
+            evaluation_order .= 1:population_size  # orden de creacion
         end
         #> isnan(copy_score[i]) = "no es copia": se evalúa. Si es copia, se toma el MSE del padre.
         for i in evaluation_order
             child_score[i] = isnan(copy_score[i]) ?
-                _score_child!(heap, Tree(g, children[i]), data, S, half, options.early_cut,
-                              options.tape, options.reuse_min_size, options.vector) :
+                _score_child!(heap, Tree(graph, children[i]), data, cache_min_size, half, options.early_cut,
+                              options.reuse_min_size) :
                 _score_copy!(heap, copy_score[i], half, options.early_cut)
         end
         #> offspring se arma en ORDEN DE CREACIÓN (no de evaluación): así los empates del
         #> ordenamiento siguiente se deciden igual que en A.
-        for i in 1:N
+        for i in 1:population_size
             push!(offspring, Individual(child_score[i], children[i]))
         end
 
@@ -2128,13 +1927,13 @@ function full_gp(data::Dataset, options::GPOptions)
         sort!(offspring; by=_score, alg=MergeSort)
         #> Reemplazo 50/50: mejor mitad de los padres seguida de la mejor mitad de los hijos.
         population = vcat(population[1:half], offspring[1:half])
-        if g.cache_values > compact_values
-            g = _compact(g, population, data)
+        if graph.cache_values > compact_values
+            graph = _compact(graph, population, data)
         end
     end
     #> argmin devuelve la PRIMERA posición con el MSE mínimo (desempate igual que A).
     best = population[argmin(map(_score, population))]
-    return GPResult(Tree(g, best.tree), best.score, history)
+    return GPResult(Tree(graph, best.tree), best.score, history)
 end
 
 # ---------------------------------------------------------------------------
@@ -2180,39 +1979,39 @@ function benchmark_crossover(trees::Integer, depth::Integer, no_variables::Integ
     parents = Tuple{Int32, Int32}[]
     offset = 0
     while offset < pairs
-        count = min(per_batch, pairs - offset)
+        pairs_in_batch = min(per_batch, pairs - offset)
         empty!(parents)
         # Grafo nuevo por tanda: la tanda anterior se libera (fuera del cronometro).
-        g = Graph()
+        graph = Graph()
         #> Memoria reservada para los padres de la tanda (2.1 x pares x nodos esperados, con
         #> margen) y para los hijos de un grupo de 16 cruces.
-        sizehint!(g.nodes, ceil(Int, 2.1 * count * _expected_full_size(depth)) +
+        sizehint!(graph.nodes, ceil(Int, 2.1 * pairs_in_batch * _expected_full_size(depth)) +
                            2 * CHILDREN_CHUNK * (depth + 2) + 1024)
-        for _ in 1:count
-            p1 = _grow!(g, Int(depth), Int(no_variables), rng, true)
-            p2 = _grow!(g, Int(depth), Int(no_variables), rng, true)
-            total_nodes += Int(g.nodes[p1].size) + Int(g.nodes[p2].size)
-            push!(parents, (p1, p2))
+        for _ in 1:pairs_in_batch
+            parent1 = _grow!(graph, Int(depth), Int(no_variables), rng, true)
+            parent2 = _grow!(graph, Int(depth), Int(no_variables), rng, true)
+            total_nodes += Int(graph.nodes[parent1].size) + Int(graph.nodes[parent2].size)
+            push!(parents, (parent1, parent2))
         end
         #> Se fuerza una recolección de basura ANTES de medir, para que no le toque hacerla a
         #> media medición.
         GC.gc()  # fuera del cronometro
         #> mark: hasta aquí llegan los padres. Lo que se cree después son hijos.
-        mark = length(g.nodes)
+        mark = length(graph.nodes)
         #> De 16 en 16 cruces: se mide el grupo y luego, ya con el cronómetro parado, se borran
         #> sus hijos con _truncate! (los padres quedan intactos porque están antes de `mark`).
-        for start in 1:CHILDREN_CHUNK:count
-            stop = min(count, start + CHILDREN_CHUNK - 1)
+        for chunk_start in 1:CHILDREN_CHUNK:pairs_in_batch
+            chunk_stop = min(pairs_in_batch, chunk_start + CHILDREN_CHUNK - 1)
             #> time_ns: reloj en nanosegundos.
-            t0 = time_ns()
-            for i in start:stop
-                p1, p2 = @inbounds parents[i]
-                crossover(Tree(g, p1), Tree(g, p2), rng)
+            start_ns = time_ns()
+            for pair in chunk_start:chunk_stop
+                parent1, parent2 = @inbounds parents[pair]
+                crossover(Tree(graph, parent1), Tree(graph, parent2), rng)
             end
-            measured += (time_ns() - t0) / 1e9
-            _truncate!(g, mark)  # hijos soltados fuera del cronometro
+            measured += (time_ns() - start_ns) / 1e9
+            _truncate!(graph, mark)  # hijos soltados fuera del cronometro
         end
-        offset += count
+        offset += pairs_in_batch
     end
     return CrossoverTiming(depth, trees, 2 * per_batch, pairs, measured, measured / pairs,
                            total_nodes / trees)
@@ -2227,18 +2026,18 @@ end
 #> Funciones auxiliares:
 #>   _throws(f)      ¿f lanza un ArgumentError? (errores de validación esperados)
 #>   _throws_any(f)  ¿f lanza cualquier error?
-function _throws(f)
+function _throws(action)
     try
-        f()
+        action()
         return false
-    catch err
-        return err isa ArgumentError
+    catch caught
+        return caught isa ArgumentError
     end
 end
 
-function _throws_any(f)
+function _throws_any(action)
     try
-        f()
+        action()
         return false
     catch
         return true
@@ -2248,44 +2047,44 @@ end
 #> _metadata_ok: recalcula tamaño, altura, plegado y mayor variable de cada nodo y los
 #> compara con lo guardado en su registro, en todo el subárbol.
 # Metadatos guardados == recalculados, en todo el subarbol.
-function _metadata_ok(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return r.size == 1 && r.height == 0
-    L = g.nodes[r.left]
-    size = 1 + Int(L.size)
-    height = Int(L.height)
-    maxv = _maxvar(L)
-    isc = _isconst(L)
-    if r.right != 0
-        R = g.nodes[r.right]
-        size += Int(R.size)
-        height = max(height, Int(R.height))
-        maxv = max(maxv, _maxvar(R))
-        isc &= _isconst(R)
+function _metadata_ok(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return record.size == 1 && record.height == 0
+    left_record = graph.nodes[record.left]
+    size = 1 + Int(left_record.size)
+    height = Int(left_record.height)
+    max_variable = _maxvar(left_record)
+    is_constant = _isconst(left_record)
+    if record.right != 0
+        right_record = graph.nodes[record.right]
+        size += Int(right_record.size)
+        height = max(height, Int(right_record.height))
+        max_variable = max(max_variable, _maxvar(right_record))
+        is_constant &= _isconst(right_record)
     end
-    folded = (r.flags & FOLDED) != 0
-    ok = r.size == size && r.height == height + 1 && folded == (g.fold && isc) &&
-         (folded || _maxvar(r) == maxv)
-    return ok && _metadata_ok(g, r.left) && (r.right == 0 || _metadata_ok(g, r.right))
+    folded = (record.flags & FOLDED) != 0
+    ok = record.size == size && record.height == height + 1 && folded == is_constant &&
+         (folded || _maxvar(record) == max_variable)
+    return ok && _metadata_ok(graph, record.left) && (record.right == 0 || _metadata_ok(graph, record.right))
 end
-_metadata_ok(t::Tree) = _metadata_ok(t.g, t.i)
+_metadata_ok(tree::Tree) = _metadata_ok(tree.graph, tree.root)
 
 #> _count_nodes: cuenta los nodos recorriendo (para comparar con `size`, que es O(1)).
-function _count_nodes(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return 1
-    return 1 + _count_nodes(g, r.left) + (r.right == 0 ? 0 : _count_nodes(g, r.right))
+function _count_nodes(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return 1
+    return 1 + _count_nodes(graph, record.left) + (record.right == 0 ? 0 : _count_nodes(graph, record.right))
 end
 
 #> _leaf_depths: lista con la profundidad de cada hoja (en grow_full deben ser todas
 #> iguales).
-function _leaf_depths(g::Graph, n::Int32, d, out)
-    r = g.nodes[n]
-    if r.kind <= K_VAR
-        push!(out, d)
+function _leaf_depths(graph::Graph, node::Int32, depth, out)
+    record = graph.nodes[node]
+    if record.kind <= K_VAR
+        push!(out, depth)
     else
-        _leaf_depths(g, r.left, d + 1, out)
-        r.right == 0 || _leaf_depths(g, r.right, d + 1, out)
+        _leaf_depths(graph, record.left, depth + 1, out)
+        record.right == 0 || _leaf_depths(graph, record.right, depth + 1, out)
     end
     return out
 end
@@ -2295,9 +2094,9 @@ end
 #> -0.0).
 function _reference_mse(tree, xs, ys)
     total = 0.0
-    for r in eachindex(ys)
-        d = ys[r] - eval_row(tree, xs[r])
-        total += d * d
+    for row_index in eachindex(ys)
+        difference = ys[row_index] - eval_row(tree, xs[row_index])
+        total += difference * difference
         isfinite(total) || return Inf
     end
     return total / length(ys)
@@ -2307,45 +2106,43 @@ end
 #> plegado es === al de recorrerlo con eval_row.
 # Cada subarbol plegado vale, bit a bit, lo mismo que recorrerlo; y esta plegado si y
 # solo si no tiene variables.
-function _folding_ok(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return true
-    sub = Tree(g, n)
-    folded = (r.flags & FOLDED) != 0
-    folded == !occursin('x', expression(sub)) || return false
-    folded && !(r.value === eval_row(sub, Float64[])) && return false
-    return _folding_ok(g, r.left) && (r.right == 0 || _folding_ok(g, r.right))
+function _folding_ok(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return true
+    subtree = Tree(graph, node)
+    folded = (record.flags & FOLDED) != 0
+    folded == !occursin('x', expression(subtree)) || return false
+    folded && !(record.value === eval_row(subtree, Float64[])) && return false
+    return _folding_ok(graph, record.left) && (record.right == 0 || _folding_ok(graph, record.right))
 end
 
 #> _preorder_ok: revisa el acomodo de _grow!: el hijo izquierdo está justo después del
 #> padre (n + 1), salvo cuando es una variable compartida.
 # Los operadores de un arbol nuevo estan en preorden: cada operador va despues de su
 # padre y su hijo izquierdo (si no es una variable compartida) va justo despues de el.
-function _preorder_ok(g::Graph, n::Int32)
-    r = g.nodes[n]
-    r.kind <= K_VAR && return true
-    L = g.nodes[r.left]
-    (L.kind == K_VAR || r.left == n + 1) || return false
-    r.right == 0 || g.nodes[r.right].kind == K_VAR || r.right > r.left || return false
-    return _preorder_ok(g, r.left) && (r.right == 0 || _preorder_ok(g, r.right))
+function _preorder_ok(graph::Graph, node::Int32)
+    record = graph.nodes[node]
+    record.kind <= K_VAR && return true
+    left_record = graph.nodes[record.left]
+    (left_record.kind == K_VAR || record.left == node + 1) || return false
+    record.right == 0 || graph.nodes[record.right].kind == K_VAR || record.right > record.left || return false
+    return _preorder_ok(graph, record.left) && (record.right == 0 || _preorder_ok(graph, record.right))
 end
 
 #> run_tests: cada `check` que se cumple suma 1; el primero que falla detiene todo con un
-#> error que dice cuál fue. Devuelve el número de comprobaciones (en esta versión deberían
-#> ser 1,598). Las partes:
-#>   1. Representación (registro de 24 bytes), texto, eval_row, MSE, lector de CSV, y
-#>      apply_select === apply en casos especiales.
+#> error que dice cuál fue. Devuelve el número de comprobaciones. Las partes:
+#>   1. Representación (registro de 24 bytes), texto, eval_row, MSE y lector de CSV.
 #>   2. Generación: profundidades, metadatos, preorden, texto de ida y vuelta sin pérdida.
-#>   3. Plegado de constantes (valores, marcas, NaN, grafo sin plegado).
+#>   3. Plegado de constantes (valores, marcas, NaN).
 #>   4. Cache: mismo MSE con y sin cache, en frío y en caliente, con otro dataset y en
 #>      hijos con los padres en cache.
 #>   5. Corte temprano: o devuelve el MSE exacto, o Inf solo si el MSE real pasa del corte.
-#>   6. Lista postfija y cache al reusarse, alternando con la recursión sobre el mismo grafo.
-#>   7. Operaciones vectoriales (150 filas = 2 grupos de 64 + uno de 22; y 40 filas).
-#>   8. Crossover y mutación: copia de camino, padres intactos, límites de profundidad,
+#>   6. Lista postfija vectorial y cache al reusarse contra la referencia eval_row
+#>      (150 filas = 2 grupos de 64 + uno de 22; y 40 filas; árboles que llegan a Inf/NaN).
+#>   7. Crossover y mutación: copia de camino, padres intactos, límites de profundidad,
 #>      detección de copias con el mismo consumo del generador.
-#>   9. GP completo: el mismo resultado con cada optimización apagada, y S automático.
-#>  10. Benchmark de crossover.
+#>   8. GP completo: el mismo resultado con cada optimización apagada, y S automático.
+#>   9. Benchmark de crossover.
 function run_tests(; verbose::Bool=false)
     passed = Ref(0)
     function check(condition::Bool, description::AbstractString)
@@ -2393,37 +2190,24 @@ function run_tests(; verbose::Bool=false)
         end
     end
 
-    # Operador sin saltos == operador con saltos, bit a bit (incluye Inf, NaN, ceros).
-    specials = [0.0, -0.0, 1e-13, -1e-13, 1.0, -2.5, 3e300, -Inf, Inf, NaN, 1e-300]
-    same_ops = true
-    for a in specials, b in specials, op in (OP_ADD, OP_SUB, OP_MUL, OP_DIV)
-        same_ops &= apply_select(op, a, b) === apply(op, a, b)
-    end
-    for _ in 1:10000
-        a, b = (rand(rng) - 0.5) * 10.0^rand(rng, -14:5), (rand(rng) - 0.5) * 10.0^rand(rng, -14:5)
-        op = RANDOM_OPS[rand(rng, 1:4)]
-        same_ops &= apply_select(op, a, b) === apply(op, a, b)
-    end
-    check(same_ops, "operador sin saltos identico al operador con saltos")
-
     # --- Parte 2: generacion -----------------------------------------------
     for depth in 0:8, nvars in (1, 2, 5)
         full = grow_full(depth, nvars, rng)
         rnd = grow_random(depth, nvars, rng)
         check(tree_depth(full) == depth && _metadata_ok(full), "grow_full profundidad exacta")
         check(tree_depth(rnd) <= depth && _metadata_ok(rnd), "grow_random profundidad maxima")
-        check(node_count(full) == _count_nodes(g, full.i), "tamano guardado = tamano real")
-        check(_preorder_ok(g, full.i) && _preorder_ok(g, rnd.i), "arboles nuevos en preorden")
+        check(node_count(full) == _count_nodes(g, full.root), "tamano guardado = tamano real")
+        check(_preorder_ok(g, full.root) && _preorder_ok(g, rnd.root), "arboles nuevos en preorden")
         back = parse_expression(expression(full, 17))
         check(expression(back, 17) == expression(full, 17), "expression(17) -> parse sin perdida")
     end
     deep6 = grow_full(6, 3, rng)
-    check(unique(_leaf_depths(g, deep6.i, 0, Int[])) == [6],
+    check(unique(_leaf_depths(g, deep6.root, 0, Int[])) == [6],
           "grow_full: TODAS las hojas a profundidad exacta")
 
     # --- Plegado de constantes ------------------------------------------------
     folded = parse_expression("((sqrt(0.25) + 0.1) * (x1 - (1 / 0)))")
-    fr = g.nodes[folded.i]
+    fr = g.nodes[folded.root]
     L, R = g.nodes[fr.left], g.nodes[fr.right]
     check((L.flags & FOLDED) != 0 && L.value === 0.6 && (fr.flags & FOLDED) == 0 &&
           (R.flags & FOLDED) == 0 && (g.nodes[R.right].flags & FOLDED) != 0 &&
@@ -2433,16 +2217,12 @@ function run_tests(; verbose::Bool=false)
     folding_ok = true
     for t in 1:300
         tree = grow_random(1 + t % 10, t % 4, rng)  # 0 variables = arbol solo de constantes
-        folding_ok &= _folding_ok(g, tree.i)
+        folding_ok &= _folding_ok(g, tree.root)
     end
     check(folding_ok, "cada subarbol constante vale lo mismo, bit a bit, que recorrerlo")
     big = parse_expression("((1e300 * 1e300) - (1e300 * 1e300))")  # Inf - Inf = NaN
-    check((g.nodes[big.i].flags & FOLDED) != 0 && isnan(g.nodes[big.i].value) &&
+    check((g.nodes[big.root].flags & FOLDED) != 0 && isnan(g.nodes[big.root].value) &&
           fitness(big, exact) == Inf, "constante no finita: MSE = +Inf como sin plegado")
-    nofold = Graph(fold=false)
-    plain = parse_expression("((sqrt(0.25) + 0.1) * x1)"; graph=nofold)
-    check((nofold.nodes[nofold.nodes[plain.i].left].flags & FOLDED) == 0 && _metadata_ok(plain),
-          "grafo sin plegado")
 
     # --- Cache: mismo MSE bit a bit con y sin cache, en frio y en caliente ---
     r2 = Xoshiro(7)
@@ -2452,7 +2232,7 @@ function run_tests(; verbose::Bool=false)
     hard = Dataset(xs, ys)
     other = Dataset(xs[1:40], ys[41:80])
     mismatches = 0
-    for graph in (g, nofold)
+    let graph = g
         trees = [grow_random(1 + t % 9, 3, rng; graph=graph) for t in 1:200]
         for t in trees
             ref = _reference_mse(t, xs, ys)
@@ -2474,7 +2254,7 @@ function run_tests(; verbose::Bool=false)
             end
         end
     end
-    check(mismatches == 0, "MSE con cache == sin cache == referencia, bit a bit (con y sin plegado)")
+    check(mismatches == 0, "MSE con cache == sin cache == referencia, bit a bit")
 
     # --- Corte temprano: si devuelve un numero, es el MSE exacto ---------------
     cut_ok = true
@@ -2487,74 +2267,36 @@ function run_tests(; verbose::Bool=false)
     end
     check(cut_ok, "corte temprano: MSE exacto o +Inf solo si el MSE real supera el corte")
 
-    # --- Lista postfija y cache al reusarse: mismo MSE bit a bit -----------------
-    # Se alternan la lista y la recursion sobre el mismo grafo (el cache que llena una lo
-    # lee la otra), en frio, la segunda vez (cuando los subarboles chicos guardan cache)
-    # y en caliente; con otro dataset; con arboles de mas de TAPE_MAX instrucciones (se
-    # evaluan con la recursion); con el corte temprano, y en hijos con los padres en cache.
-    tape_bad = 0
-    for graph in (Graph(), Graph(fold=false))
+    # --- Lista postfija vectorial y cache al reusarse: mismo MSE bit a bit -------
+    # 150 filas (dos vectores llenos y uno de 22) y 40 (uno incompleto); en frio, la
+    # segunda vez (cuando los subarboles chicos guardan cache) y en caliente; con otro
+    # dataset; arboles grandes (grow_full de profundidad 9), corte temprano e hijos con los
+    # padres en cache.
+    vector_bad = 0
+    let graph = Graph()
         trees = [grow_random(1 + t % 9, 3, rng; graph=graph) for t in 1:120]
         append!(trees, [grow_full(9, 3, rng; graph=graph) for _ in 1:4])
         for t in trees, S in (NO_CACHE, 1, 4, 16), reuse in (0, 2, 4)
             ref = _reference_mse(t, xs, ys)
             for _ in 1:3
-                fitness(t, hard, S; tape=true, reuse_min_size=reuse) === ref || (tape_bad += 1)
-                fitness(t, hard, S) === ref || (tape_bad += 1)
+                fitness(t, hard, S; reuse_min_size=reuse) === ref || (vector_bad += 1)
             end
-            fitness(t, other, S; tape=true, reuse_min_size=reuse) ===
-                _reference_mse(t, xs[1:40], ys[41:80]) || (tape_bad += 1)
-        end
-        for t in trees
-            exact_mse = _reference_mse(t, xs, ys)
-            cut = 10.0^rand(rng, -2:4)
-            s = fitness(t, hard, 4; cut=cut, tape=true, reuse_min_size=2)
-            (isinf(s) ? (exact_mse > cut || isinf(exact_mse)) : (s === exact_mse && s <= cut)) ||
-                (tape_bad += 1)
-        end
-        for _ in 1:300
-            a, b = trees[rand(rng, 1:length(trees))], trees[rand(rng, 1:length(trees))]
-            c, d = crossover(a, b, rng)
-            m = mutation(a, 3, rng)
-            for t in (c, d, m), _ in 1:2
-                fitness(t, hard, 16; tape=true, reuse_min_size=4) === _reference_mse(t, xs, ys) ||
-                    (tape_bad += 1)
-            end
-        end
-    end
-    check(tape_bad == 0, "lista postfija y cache al reusarse == referencia, bit a bit")
-
-    # --- Lista postfija con operaciones vectoriales: mismo MSE bit a bit -----------
-    # 150 filas (dos vectores llenos y uno de 22) y 40 (uno incompleto); se alterna con
-    # la recursion y la lista fila por fila sobre el mismo grafo; arboles grandes (sin
-    # TAPE_MAX), arboles que llegan a Inf o NaN, corte temprano e hijos.
-    vector_bad = 0
-    for graph in (Graph(), Graph(fold=false))
-        trees = [grow_random(1 + t % 9, 3, rng; graph=graph) for t in 1:120]
-        append!(trees, [grow_full(9, 3, rng; graph=graph) for _ in 1:4])
-        for t in trees, S in (NO_CACHE, 1, 16), reuse in (0, 4)
-            ref = _reference_mse(t, xs, ys)
-            for _ in 1:2
-                fitness(t, hard, S; tape=true, reuse_min_size=reuse, vector=true) === ref ||
-                    (vector_bad += 1)
-                fitness(t, hard, S; tape=true, reuse_min_size=reuse) === ref || (vector_bad += 1)
-            end
-            fitness(t, other, S; tape=true, reuse_min_size=reuse, vector=true) ===
+            fitness(t, other, S; reuse_min_size=reuse) ===
                 _reference_mse(t, xs[1:40], ys[41:80]) || (vector_bad += 1)
         end
         for t in trees
             exact_mse = _reference_mse(t, xs, ys)
             cut = 10.0^rand(rng, -2:4)
-            s = fitness(t, hard, 4; cut=cut, tape=true, reuse_min_size=2, vector=true)
+            s = fitness(t, hard, 4; cut=cut, reuse_min_size=2)
             (isinf(s) ? (exact_mse > cut || isinf(exact_mse)) : (s === exact_mse && s <= cut)) ||
                 (vector_bad += 1)
         end
         for _ in 1:300
             a, b = trees[rand(rng, 1:length(trees))], trees[rand(rng, 1:length(trees))]
             c, d = crossover(a, b, rng)
-            for t in (c, d, mutation(a, 3, rng))
-                fitness(t, hard, 16; tape=true, reuse_min_size=4, vector=true) ===
-                    _reference_mse(t, xs, ys) || (vector_bad += 1)
+            for t in (c, d, mutation(a, 3, rng)), _ in 1:2
+                fitness(t, hard, 16; reuse_min_size=4) === _reference_mse(t, xs, ys) ||
+                    (vector_bad += 1)
             end
         end
     end
@@ -2564,20 +2306,16 @@ function run_tests(; verbose::Bool=false)
     end
     for text in ("sqrt(($blowup - $blowup))", "($blowup - $blowup)", "sqrt((x1 * x2))")
         t = parse_expression(text; graph=_track!(Graph()))
-        fitness(t, hard, 1; tape=true, vector=true) === _reference_mse(t, xs, ys) ||
+        fitness(t, hard, 1) === _reference_mse(t, xs, ys) ||
             (vector_bad += 1)
     end
     check(vector_bad == 0, "lista postfija vectorial == referencia, bit a bit")
     nested = parse_expression("((x1 + x2) * (x2 - 0.5))"; graph=_track!(Graph()))
-    fitness(nested, hard, 16; tape=true, reuse_min_size=2)  # primera vez: solo se marcan
+    fitness(nested, hard, 16; reuse_min_size=2)  # primera vez: solo se marcan
     empty!(TAPE)
-    _compile!(TAPE, nested.g, nested.i, Int32(hard.id), 16, 2)
+    _compile!(TAPE, nested.graph, nested.root, Int32(hard.id), 16, 2)
     check(count(op -> op.code == T_STORE, TAPE) == 1,
           "cache al reusarse: solo guarda el subarbol chico mas externo")
-    wide = grow_full(9, 3, rng; graph=_track!(Graph()))  # _track!: _compile! usa cache_id
-    empty!(TAPE)
-    _compile!(TAPE, wide.g, wide.i, Int32(hard.id), 16, 4)
-    check(length(TAPE) > TAPE_MAX, "un arbol de profundidad 9 completo pasa de TAPE_MAX (usa la recursion)")
 
     # --- Crossover y mutacion: copia de camino --------------------------------
     a, b = grow_full(4, 2, rng), grow_full(3, 2, rng)
@@ -2625,23 +2363,23 @@ function run_tests(; verbose::Bool=false)
             ok &= expression(c1, 17) == expression(d1, 17) && expression(c2, 17) == expression(d2, 17)
             if copied == COPY_PARENTS
                 copies += 1
-                ok &= c1.i == p1.i && c2.i == p2.i
+                ok &= c1.root == p1.root && c2.root == p2.root
             elseif copied == COPY_SWAPPED
                 copies += 1
-                ok &= c1.i == p2.i && c2.i == p1.i
+                ok &= c1.root == p2.root && c2.root == p1.root
             end
             m, same = _protected_mutation(p1, 2, 4, r1, true)
             n = depth_protected_mutation(q1, 2, 4, r2)
             ok &= expression(m, 17) == expression(n, 17)
             if same
                 copies += 1
-                ok &= m.i == p1.i
+                ok &= m.root == p1.root
             end
         end
         ok &= rand(r1, UInt64) == rand(r2, UInt64)
         check(ok && copies > 0, "deteccion de hijos que copian a un padre")
     end
-    check(!_same_subtree(g.nodes, parse_expression("(x1 + 0)").i, parse_expression("(x1 + -0)").i),
+    check(!_same_subtree(g.nodes, parse_expression("(x1 + 0)").root, parse_expression("(x1 + -0)").root),
           "constantes iguales solo con los mismos bits")
 
     # --- GP completo --------------------------------------------------------
@@ -2665,8 +2403,8 @@ function run_tests(; verbose::Bool=false)
                                                     seed=seed, cache_min_size=NO_CACHE))),
               "el cache no altera el GP")
         check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
-                                                    seed=seed, fold_constants=false, early_cut=false))),
-              "el plegado y el corte temprano no alteran el GP")
+                                                    seed=seed, early_cut=false))),
+              "el corte temprano no altera el GP")
         check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
                                                     seed=seed, order_by_parent=false))),
               "evaluar primero los hijos de mejores padres no altera el GP")
@@ -2674,18 +2412,12 @@ function run_tests(; verbose::Bool=false)
                                                     seed=seed, skip_duplicates=false))),
               "reutilizar el MSE de los hijos que copian a un padre no altera el GP")
         check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
-                                                    seed=seed, tape=false))),
-              "la lista postfija no altera el GP")
-        check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
-                                                    seed=seed, vector=false))),
-              "las operaciones vectoriales no alteran el GP")
-        check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
                                                     seed=seed, reuse_min_size=0))),
               "el cache al reusarse no altera el GP")
         check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
-                                                    seed=seed, tape=false, reuse_min_size=0,
+                                                    seed=seed, reuse_min_size=0,
                                                     cache_min_size=4))),
-              "sin lista ni cache al reusarse, con otro S: mismo GP")
+              "sin cache al reusarse, con otro S: mismo GP")
         # cache_mb=1 con S=1 fuerza la compactacion del grafo en cada generacion.
         check(same_run(ref, full_gp(hard, GPOptions(population_size=200, max_depth=6, generations=6,
                                                     seed=seed, cache_mb=1, cache_min_size=1))),
@@ -2694,13 +2426,10 @@ function run_tests(; verbose::Bool=false)
     #> Revisión del S automático con los números de la explicación de auto_cache_min_size.
     check(auto_cache_min_size(5000, 12, 49, 1024) >= 16 &&
           auto_cache_min_size(5000, 12, 49, 0) == NO_CACHE, "tamano automatico del cache")
-    # Con el dataset oficial (961 filas) lo mas rapido medido fue S = 16, 16 y 64 fila por
-    # fila, y S = 2^(profundidad + 1) con operaciones vectoriales (solo cache al reusarse).
-    check(auto_cache_min_size(5000, 7, 961, 1024) == 16 &&
-          auto_cache_min_size(5000, 9, 961, 1024) == 16 &&
-          auto_cache_min_size(5000, 12, 961, 1024) == 64 &&
-          auto_cache_min_size(5000, 9, 961, 1024; vector=true) == 1024 &&
-          auto_cache_min_size(5000, 12, 961, 1024; vector=true) == 8192, "tamano automatico con 961 filas")
+    # Con el dataset oficial (961 filas): S = 2^(profundidad + 1) (solo cache al reusarse).
+    check(auto_cache_min_size(5000, 7, 961, 1024) == 256 &&
+          auto_cache_min_size(5000, 9, 961, 1024) == 1024 &&
+          auto_cache_min_size(5000, 12, 961, 1024) == 8192, "tamano automatico con 961 filas")
 
     t = benchmark_crossover(40, 4, 2; seed=1)
     check(t.crossovers == 20 && t.resident_trees == 40 && t.seconds > 0, "benchmark de crossover")
