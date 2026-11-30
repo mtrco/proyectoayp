@@ -16,13 +16,13 @@
 
 namespace {
 
-struct Args {
+struct Args {		//argumentos por defecto al correr el programa
     std::string mode = "--help";
     std::string data = "./data/dataset1a.csv";
     std::string depths;
     std::string file;
     std::string history;
-    std::size_t Arbols = 10000;
+    std::size_t trees = 10000;
     std::size_t count = 100;
     int profundidad = 5;
     bool full = false;
@@ -38,15 +38,15 @@ struct Args {
     std::uint64_t seed = 5;
 };
 
-std::uint64_t parse_unsigned(const std::string& key, const std::string& value) {
-    if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos) {
+std::uint64_t parse_unsigned(const std::string& key, const std::string& value) { //Seguro contra trolls, osea valida que el argumento sea valido
+    if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos) {//No negativo, ignora espacios
         throw std::invalid_argument(key + " requiere un entero no negativo: " + value);
     }
-    return std::stoull(value);
+    return std::stoull(value);	//y lo manda como cadena valida
 }
 
-Args parse_args(int argc, char** argv) {
-    Args opts;
+Args parse_args(int argc, char** argv) {//funcion de tipo estructura args (argumentos)
+    Args opts; //variable de tipo estructura args
     if (argc > 1) opts.mode = argv[1];
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -57,26 +57,26 @@ Args parse_args(int argc, char** argv) {
         if (arg == "--no-dup") { opts.skip_duplicates = false; continue; }
         if (arg == "--quiet") { opts.quiet = true; continue; }
 
-        const std::size_t equal = arg.find('=');
+        const std::size_t equal = arg.find('=');//verificamos que se ponga signo '='
         if (equal == std::string::npos) {
-            throw std::invalid_argument("Se esperaba --opcion=valor: " + arg);
+            throw std::invalid_argument("Se esperaba --opcion=valor " + arg);
         }
-        const std::string key = arg.substr(0, equal);
-        const std::string value = arg.substr(equal + 1);
-
+        const std::string key = arg.substr(0, equal);//guarda el argumento hasta el signo '='
+        const std::string value = arg.substr(equal + 1);//guarda el valor que se asigna al argumento
+		//asignamos segun lo obtenido a los argumentos dentro de la estructura opts de tipo estructura arg
         if (key == "--data") opts.data = value;
         else if (key == "--depths") opts.depths = value;
         else if (key == "--file") opts.file = value;
         else if (key == "--history") opts.history = value;
         else if (key == "--count") opts.count = parse_unsigned(key, value);
-        else if (key == "--depth") opts.profundidad = std::stoi(value);
-        else if (key == "--trees") opts.Arbols = parse_unsigned(key, value);
+        else if (key == "--profundidad") opts.profundidad = std::stoi(value);
+        else if (key == "--trees") opts.trees = parse_unsigned(key, value);
         else if (key == "--population") opts.population = parse_unsigned(key, value);
         else if (key == "--generations") opts.generations = parse_unsigned(key, value);
         else if (key == "--variables") opts.variables = parse_unsigned(key, value);
         else if (key == "--seed") opts.seed = parse_unsigned(key, value);
         else if (key == "--batch-pairs") opts.batch_pairs = parse_unsigned(key, value);
-        else throw std::invalid_argument("Opcion desconocida: " + key);
+        else throw std::invalid_argument("Opcion desconocida: " + key);//Si no existe dicho argumento da el mensaje
     }
     return opts;
 }
@@ -85,11 +85,11 @@ std::vector<int> parse_depths(std::string list) {
     std::vector<int> result;
     std::stringstream stream(list);
     std::string item;
-    while (std::getline(stream, item, ',')) {
-        result.push_back(std::stoi(item));
+    while (std::getline(stream, item, ',')) {//mientras(toma la entrada, cada numero se vuelve item y se separan por ','
+        result.push_back(std::stoi(item)); //stoi--string to integer
     }
     if (result.empty()) throw std::invalid_argument("Lista de profundidades vacia");
-    return result;
+    return result;//resultado es un vector de varias profundidades
 }
 
 void print_help() {
@@ -105,7 +105,7 @@ void print_help() {
   gp_b --eval-file --file=arboles.txt [--data=dataset.csv]
        Lee una expresion por linea e imprime MSE (17 digitos), profundidad,
        nodos y la expresion, separados por tabuladores (para comparar con A y C).
-  gp_b --export-trees [--count=100] [--depth=5] [--variables=2] [--seed=5] [--full]
+  gp_b --export-trees [--count=100] [--profundidad=5] [--variables=2] [--seed=5] [--full]
        Escribe arboles crecimiento_aleatorio (o crecimiento_completo) sin perdida, uno por linea.
 
 El CSV debe tener cabecera opcional, x1,x2,...,y, y como ultima columna.
@@ -125,17 +125,13 @@ Las cuatro optimizaciones dan el mismo resultado; se pueden apagar si el profeso
 )";
 }
 
-void run_gp_benchmark(const gp::Dataset& data, const std::vector<int>& depths,
-                      const Args& args) {
-    std::ofstream history;
-    if (!args.history.empty()) {
-        history.open(args.history);
-        if (!history) throw std::runtime_error("No se pudo crear: " + args.history);
-        history << "depth,generation,best_mse\n" << std::setprecision(17);
+void run_gp_benchmark(const gp::Dataset& data, const std::vector<int>& depths, const Args& args) {
+    std::ofstream history; //iniciamos el archivo donde se guarda el benchmark
+    if (!args.history.empty()) {//valida que este vacio
+        history.open(args.history);//se abre el archivo
+        if (!history) throw std::runtime_error("No se pudo crear: " + args.history);//si no se pudo crear, se imprime el error
+        history << "profundidad,generation,best_mse\n" << std::setprecision(17);//sino, va escribiendo en el archivo
     }
-    // stdout queda como CSV (una linea de encabezado y una por profundidad) para los scripts
-    // de la carpeta benchmarks, que agregan las columnas impl y seed a cada fila.
-    std::cout << "depth,population,generations,elapsed_seconds,best_mse,best_expression\n";
     for (int profundidad : depths) {
         gp::GPOptions opts;
         opts.population_size = args.population;
@@ -170,14 +166,14 @@ void run_gp_benchmark(const gp::Dataset& data, const std::vector<int>& depths,
             std::fprintf(stderr, "  prof %d  tiempo de imprimir el avance (descontado): %.3f ms\n",
                          profundidad, std::chrono::duration<double, std::milli>(paused).count());
         }
-        std::cout << profundidad << ',' << opts.population_size << ',' << opts.generations << ','
-                  << std::setprecision(9) << seconds << ',' << result.best_fitness << ",\""
-                  << result.best->expresion() << "\"\n";
+        std::cout << "profundidad,poblacion,generaciones,segundos transcurridos,mejor fitness(best_mse)\n";
+        std::cout << profundidad << "," << opts.population_size << ","<< opts.generations << "," << std::setprecision(9) << seconds << "," << result.best_fitness << std::endl;
+        std::cout << "best_expresion\n\"" << result.best->expresion() << "\"\n";
         std::cout.flush();
         if (history) {
             const auto& per_generation = result.best_fitness_per_generation;
             for (std::size_t g = 0; g < per_generation.size(); ++g) {
-                history << profundidad << ',' << g << ',' << per_generation[g] << '\n';
+                history << profundidad << "," << g << "," << per_generation[g] << '\n';
             }
             history.flush();
         }
@@ -215,15 +211,14 @@ int main(int argc, char** argv) {
             }
         } else if (args.mode == "--bench-crossover") {
             const auto depths = parse_depths(args.depths.empty() ? "7,9,10,12,15" : args.depths);
-            std::cout << "depth,trees,resident_trees,crossovers,elapsed_seconds,"
-                         "mean_seconds_per_crossover,mean_nodes\n";
+            std::cout << "profundidad  ||  arboles  ||  resident_trees  ||  crossovers  ||  elapsed_seconds || mean_seconds_per_crossover  ||  mean_Nodos\n";
             for (int profundidad : depths) {
-                const auto time = gp::benchmark_crossover(args.Arbols, profundidad,
+                const auto time = gp::benchmark_crossover(args.trees, profundidad,
                                                             args.variables, args.seed,
                                                             args.batch_pairs);
-                std::cout << time.profundidad << ',' << time.Arbols << ',' << time.resident_Arbols
-                          << ',' << time.crossovers << ',' << std::setprecision(9)
-                          << time.seconds << ',' << time.mean_seconds_per_crossover << ','
+                std::cout << time.profundidad << "  ||  " << time.trees << "  ||  " << time.resident_trees
+                          << "  ||  " << time.crossovers << "  ||  " << std::setprecision(9)
+                          << time.seconds << "  ||  " << time.mean_seconds_per_crossover << "  ||  "
                           << std::setprecision(6) << time.mean_Nodos_per_Arbol << std::endl;
             }
         } else if (args.mode == "--eval-file") {

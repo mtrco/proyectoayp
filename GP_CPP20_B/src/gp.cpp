@@ -52,38 +52,39 @@ std::uint64_t mix64(std::uint64_t state) noexcept {
 
 // Calcula un hash estructural y numerico de 64 bits para todo el arbol en un solo recorrido.
 // Evita formatear cadenas de texto cuando solo queremos detectar duplicados estructurales.
-std::uint64_t compute_Arbol_hash(const Nodo& nodo, std::uint64_t current_seed = 0x123456789abcdef0ULL) noexcept {
-    std::uint64_t hash_value = mix64(current_seed);
+std::uint64_t calcular_hash_arbol(const Nodo& nodo, std::uint64_t semilla_actual = 0x123456789abcdef0ULL) noexcept {
+    std::uint64_t valor_hash = mix64(semilla_actual);
 
     switch (nodo.tipo()) {
         case TipoNodo::Constante: {
-            const auto& Constante_Nodo = static_cast<const ConstanteNodo&>(nodo);
-            hash_value = mix64(hash_value ^ 0x1111111111111111ULL);
-            return mix64(hash_value ^ std::bit_cast<std::uint64_t>(Constante_Nodo.value()));
+            const auto& nodo_constante = static_cast<const ConstanteNodo&>(nodo);
+            valor_hash = mix64(valor_hash ^ 0x1111111111111111ULL);
+            return mix64(valor_hash ^ std::bit_cast<std::uint64_t>(nodo_constante.value()));
         }
         case TipoNodo::Variable: {
-            const auto& variable_Nodo = static_cast<const VariableNodo&>(nodo);
-            hash_value = mix64(hash_value ^ 0x2222222222222222ULL);
-            return mix64(hash_value ^ static_cast<std::uint64_t>(variable_Nodo.indice()));
+            const auto& nodo_variable = static_cast<const VariableNodo&>(nodo);
+            valor_hash = mix64(valor_hash ^ 0x2222222222222222ULL);
+            return mix64(valor_hash ^ static_cast<std::uint64_t>(nodo_variable.indice()));
         }
         case TipoNodo::RaizC: {
-            const auto& RaizC_Nodo = static_cast<const RaizCNodo&>(nodo);
-            hash_value = mix64(hash_value ^ 0x3333333333333333ULL);
-            return compute_Arbol_hash(RaizC_Nodo.hijos(), hash_value);
+            const auto& nodo_raiz = static_cast<const RaizCNodo&>(nodo);
+            valor_hash = mix64(valor_hash ^ 0x3333333333333333ULL);
+            return calcular_hash_arbol(nodo_raiz.hijos(), valor_hash);
         }
         case TipoNodo::Suma:
         case TipoNodo::Resta:
         case TipoNodo::Multiplica:
         case TipoNodo::Divide: {
-            const auto& OpBinaria_Nodo = static_cast<const OpBinariaNodo&>(nodo);
-            const std::uint64_t operator_tag =
+            const auto& nodo_binario = static_cast<const OpBinariaNodo&>(nodo);
+            const std::uint64_t etiqueta_operador =
                 0x5000000000000000ULL ^ static_cast<std::uint64_t>(nodo.tipo());
-            hash_value = mix64(hash_value ^ operator_tag);
-            hash_value = compute_Arbol_hash(OpBinaria_Nodo.izquierda(), hash_value);
-            return compute_Arbol_hash(OpBinaria_Nodo.derecha(), mix64(hash_value ^ 0x7777777777777777ULL));
+            valor_hash = mix64(valor_hash ^ etiqueta_operador);
+            valor_hash = calcular_hash_arbol(nodo_binario.izquierda(), valor_hash);
+            return calcular_hash_arbol(nodo_binario.derecha(),
+                                       mix64(valor_hash ^ 0x7777777777777777ULL));
         }
     }
-    return hash_value;
+    return valor_hash;
 }
 
 // Genera un entero aleatorio uniforme en el rango cerrado [minimum_value, maximum_value]
@@ -116,19 +117,19 @@ Arbol hoja_aleatoria(std::size_t variable_count, std::mt19937_64& rng) {
 // Construye un arbol recursivamente de arriba hacia abajo.
 // Si `full_Arbol` es verdadero, las ramas bajan hasta `profundidad_restante == 0`.
 // Si `full_Arbol` es falso, pueden terminar antes con una probabilidad del 25%.
-Arbol gfila_impl(int profundidad_restante, std::size_t variable_count,
+Arbol crecimiento_impl(int profundidad_restante, std::size_t variable_count,
                std::mt19937_64& rng, bool full_Arbol) {
     if (profundidad_restante == 0 || (!full_Arbol && random_integer<int>(rng, 0, 3) == 0)) {
         return hoja_aleatoria(variable_count, rng);
     }
 
     const int operation_code = random_operation_code(rng);
-    Arbol izq_subArbol = gfila_impl(profundidad_restante - 1, variable_count, rng, full_Arbol);
+    Arbol izq_subArbol = crecimiento_impl(profundidad_restante - 1, variable_count, rng, full_Arbol);
     if (operation_code == 4) {
         return std::make_unique<RaizCNodo>(std::move(izq_subArbol));
     }
 
-    Arbol der_subArbol = gfila_impl(profundidad_restante - 1, variable_count, rng, full_Arbol);
+    Arbol der_subArbol = crecimiento_impl(profundidad_restante - 1, variable_count, rng, full_Arbol);
     TipoOperador binary_tipo = TipoOperador::Suma;
     if (operation_code == 1) binary_tipo = TipoOperador::Resta;
     else if (operation_code == 2) binary_tipo = TipoOperador::Multiplica;
@@ -144,11 +145,11 @@ void collect_slots_impl(Arbol& Nodo_actual, std::vector<Arbol*>& slots) {
 }
 
 // Limpia `slots`, reserva espacio exacto y recolecta todas las ranuras del arbol
-void collect_slots(Arbol& rais, std::vector<Arbol*>& slots) {
+void collect_slots(Arbol& raiz, std::vector<Arbol*>& slots) {
     slots.clear();
-    if (!rais) return;
-    slots.reserve(rais->num_Nodo());
-    collect_slots_impl(rais, slots);
+    if (!raiz) return;
+    slots.reserve(raiz->num_Nodo());
+    collect_slots_impl(raiz, slots);
 }
 
 // Almacena la profundidad desde la raiz y la altura del subarbol de cada nodo
@@ -383,7 +384,7 @@ bool looks_like_header(const std::string& line) {
 
 // Representa un individuo dentro de la poblacion evolutiva
 struct Individual {
-    Arbol arbol;
+    Arbol Arbol;
     double fitness_score = 0.0;
     std::uint64_t structure_hash = 0;
 };
@@ -477,7 +478,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
     for (std::size_t indice = 0; indice < population_count; ++indice) {
         Arbol initial_Arbol = maybe_fold(crecimiento_completo(options.max_profundidad, variable_count, rng));
         const std::uint64_t Arbol_hash =
-            options.skip_duplicates ? compute_Arbol_hash(*initial_Arbol) : 0ULL;
+            options.skip_duplicates ? calcular_hash_arbol(*initial_Arbol) : 0ULL;
 
         const auto fitness_start = clock::now();
         const double score = fitness(*initial_Arbol, data);
@@ -577,8 +578,8 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
             const Individual& parent_two = pick_parent();
 
             const auto crossover_start = clock::now();
-            auto [hijo_one, hijo_two] = profundidad_protected_crossover(
-                *parent_one.arbol, *parent_two.arbol, options.max_profundidad, rng);
+            auto [hijo_one, hijo_two] = profundidad_protejida_crossover(
+                *parent_one.Arbol, *parent_two.Arbol, options.max_profundidad, rng);
             hijo_one = maybe_fold(std::move(hijo_one));
             hijo_two = maybe_fold(std::move(hijo_two));
             if (benchmark_stats) {
@@ -587,9 +588,9 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
             }
 
             const std::uint64_t hash_one =
-                options.skip_duplicates ? compute_Arbol_hash(*hijo_one) : 0ULL;
+                options.skip_duplicates ? calcular_hash_arbol(*hijo_one) : 0ULL;
             const std::uint64_t hash_two =
-                options.skip_duplicates ? compute_Arbol_hash(*hijo_two) : 0ULL;
+                options.skip_duplicates ? calcular_hash_arbol(*hijo_two) : 0ULL;
             const double score_one = evaluate_hijo(hijo_one);
             const double score_two = evaluate_hijo(hijo_two);
 
@@ -603,12 +604,11 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
                 options.skip_duplicates
                     ? (selected_parent.structure_hash != 0ULL
                            ? selected_parent.structure_hash
-                           : compute_Arbol_hash(*selected_parent.arbol))
-                    : 0ULL;
+                           : calcular_hash_arbol(*selected_parent.Arbol)) : 0ULL;
 
             const auto mutation_start = clock::now();
-            Arbol mutated_Arbol = profundidad_protected_mutation(
-                *selected_parent.arbol, variable_count, options.max_profundidad, rng);
+            Arbol mutated_Arbol = profundidad_protejida_mutacion(
+                *selected_parent.Arbol, variable_count, options.max_profundidad, rng);
             mutated_Arbol = maybe_fold(std::move(mutated_Arbol));
             if (benchmark_stats) {
                 benchmark_stats->mutation_seconds +=
@@ -616,7 +616,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
             }
 
             const std::uint64_t mutated_hash =
-                options.skip_duplicates ? compute_Arbol_hash(*mutated_Arbol) : 0ULL;
+                options.skip_duplicates ? calcular_hash_arbol(*mutated_Arbol) : 0ULL;
             const double mutated_score =
                 (options.skip_duplicates && mutated_hash == parent_hash)
                     ? selected_parent.fitness_score
@@ -653,7 +653,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
 
     const Individual& overall_best =
         *std::min_element(population.begin(), population.end(), better);
-    final_result.best = clone(*overall_best.arbol);
+    final_result.best = clone(*overall_best.Arbol);
     final_result.best_fitness = overall_best.fitness_score;
 
     if (benchmark_stats) {
@@ -746,7 +746,7 @@ RaizCNodo::RaizCNodo(Arbol hijo_Nodo) : hijos_Nodo_(std::move(hijo_Nodo)) {
 
 double RaizCNodo::eval_fila(const double* variables, std::size_t variable_count) const {
     const double hijo_value = hijos_Nodo_->eval_fila(variables, variable_count);
-    return std::sqrt(hijo_value < 0.0 ? 0.0 : hijo_value);
+    return std::sqrt(hijo_value > 0.0 ? hijo_value : 0.0);
 }
 
 void RaizCNodo::eval_chunk(const double* const* filas, std::size_t variable_count,
@@ -754,7 +754,7 @@ void RaizCNodo::eval_chunk(const double* const* filas, std::size_t variable_coun
     hijos_Nodo_->eval_chunk(filas, variable_count, fila_count, output_buffer);
     for (std::size_t fila_indice = 0; fila_indice < fila_count; ++fila_indice) {
         const double hijo_value = output_buffer[fila_indice];
-        output_buffer[fila_indice] = std::sqrt(hijo_value < 0.0 ? 0.0 : hijo_value);
+        output_buffer[fila_indice] = std::sqrt(hijo_value > 0.0 ? hijo_value : 0.0);
     }
     // Cambio: implementa eval_chunk evaluando el subarbol hijo en bloque y aplicando
     // la raiz cuadrada protegida sobre `output_buffer` en memoria contigua.
@@ -901,36 +901,36 @@ Arbol parse_expresion(const std::string& expresion_text) {
     return InfixParser(expresion_text).run();
 }
 
-Arbol clone(const Nodo& rais) {
-    return rais.clone();
+Arbol clone(const Nodo& raiz) {
+    return raiz.clone();
 }
 
-std::size_t num_Nodo(const Nodo& rais) {
-    return rais.num_Nodo();
+std::size_t num_Nodo(const Nodo& raiz) {
+    return raiz.num_Nodo();
 }
 
-int Arbol_profundidad(const Nodo& rais) {
-    return rais.profundidad();
+int Arbol_profundidad(const Nodo& raiz) {
+    return raiz.profundidad();
 }
 
-Arbol simplify_Constantes(Arbol rais) {
-    if (!rais) return nullptr;
+Arbol simplify_Constantes(Arbol raiz) {
+    if (!raiz) return nullptr;
 
-    if (rais->tipo() == TipoNodo::RaizC) {
-        auto& RaizC_Nodo = static_cast<RaizCNodo&>(*rais);
+    if (raiz->tipo() == TipoNodo::RaizC) {
+        auto& RaizC_Nodo = static_cast<RaizCNodo&>(*raiz);
         RaizC_Nodo.hijos_slot() = simplify_Constantes(std::move(RaizC_Nodo.hijos_slot()));
         if (RaizC_Nodo.hijos().tipo() == TipoNodo::Constante) {
             const auto& Constante_hijo = static_cast<const ConstanteNodo&>(RaizC_Nodo.hijos());
             const double raw_value = Constante_hijo.value();
-            return std::make_unique<ConstanteNodo>(std::sqrt(raw_value < 0.0 ? 0.0 : raw_value));
+            return std::make_unique<ConstanteNodo>(std::sqrt(raw_value > 0.0 ? raw_value : 0.0));
         }
-        return rais;
+        return raiz;
     }
 
-    const TipoNodo rais_tipo = rais->tipo();
-    if (rais_tipo == TipoNodo::Suma || rais_tipo == TipoNodo::Resta ||
-        rais_tipo == TipoNodo::Multiplica || rais_tipo == TipoNodo::Divide) {
-        auto& OpBinaria_Nodo = static_cast<OpBinariaNodo&>(*rais);
+    const TipoNodo raiz_tipo = raiz->tipo();
+    if (raiz_tipo == TipoNodo::Suma || raiz_tipo == TipoNodo::Resta ||
+        raiz_tipo == TipoNodo::Multiplica || raiz_tipo == TipoNodo::Divide) {
+        auto& OpBinaria_Nodo = static_cast<OpBinariaNodo&>(*raiz);
         OpBinaria_Nodo.izquierda_slot() = simplify_Constantes(std::move(OpBinaria_Nodo.izquierda_slot()));
         OpBinaria_Nodo.derecha_slot() = simplify_Constantes(std::move(OpBinaria_Nodo.derecha_slot()));
 
@@ -943,22 +943,22 @@ Arbol simplify_Constantes(Arbol rais) {
         }
     }
 
-    return rais;
+    return raiz;
     // Cambio: reemplaza dynamic_cast por comprobaciones de TipoNodo y static_cast
     // al plegar subarboles de Constantees en raiz cuadrada y operadores binarios.
 }
 
 Arbol crecimiento_aleatorio(int max_profundidad, std::size_t variable_count, std::mt19937_64& rng) {
     validar_profundidad_en_argumento(max_profundidad);
-    return gfila_impl(max_profundidad, variable_count, rng, false);
+    return crecimiento_impl(max_profundidad, variable_count, rng, false);
 }
 
 Arbol crecimiento_completo(int exact_profundidad, std::size_t variable_count, std::mt19937_64& rng) {
     validar_profundidad_en_argumento(exact_profundidad);
-    return gfila_impl(exact_profundidad, variable_count, rng, true);
+    return crecimiento_impl(exact_profundidad, variable_count, rng, true);
 }
 
-double fitness(const Nodo& rais, const Dataset& data, double max_mse_cut) {
+double fitness(const Nodo& raiz, const Dataset& data, double max_mse_cut) {
     validate_dataset(data);
 
     const std::size_t total_filas = data.x.size();
@@ -979,7 +979,7 @@ double fitness(const Nodo& rais, const Dataset& data, double max_mse_cut) {
             chunk_filas[offset] = data.x[chunk_start + offset].data();
         }
 
-        rais.eval_chunk(chunk_filas, variable_count, chunk_length, chunk_predictions);
+        raiz.eval_chunk(chunk_filas, variable_count, chunk_length, chunk_predictions);
 
         for (std::size_t offset = 0; offset < chunk_length; ++offset) {
             const double error_diff = targets[chunk_start + offset] - chunk_predictions[offset];
@@ -997,7 +997,7 @@ double fitness(const Nodo& rais, const Dataset& data, double max_mse_cut) {
     }
     return squared_error_sum / static_cast<double>(total_filas);
     // Cambio: agrupa las filas del dataset en bloques de tamano `kChunkSize` llamando a
-    // `rais.eval_chunk(...)` y evaluando el corte temprano al final de cada bloque.
+    // `raiz.eval_chunk(...)` y evaluando el corte temprano al final de cada bloque.
 }
 
 std::pair<Arbol, Arbol> crossover(const Nodo& parent_a, const Nodo& parent_b, std::mt19937_64& rng) {
@@ -1032,7 +1032,7 @@ Arbol mutation(const Nodo& parent, std::size_t variable_count,
     return mutated_Arbol;
 }
 
-std::pair<Arbol, Arbol> profundidad_protected_crossover(const Nodo& parent_a, const Nodo& parent_b,
+std::pair<Arbol, Arbol> profundidad_protejida_crossover(const Nodo& parent_a, const Nodo& parent_b,
                                                 int max_profundidad, std::mt19937_64& rng) {
     validar_profundidad_en_argumento(max_profundidad);
 
@@ -1070,7 +1070,7 @@ std::pair<Arbol, Arbol> profundidad_protected_crossover(const Nodo& parent_a, co
     return {clone(parent_b), clone(parent_a)};
 }
 
-Arbol profundidad_protected_mutation(const Nodo& parent, std::size_t variable_count,
+Arbol profundidad_protejida_mutacion(const Nodo& parent, std::size_t variable_count,
                               int max_profundidad, std::mt19937_64& rng) {
     validar_profundidad_en_argumento(max_profundidad);
 
@@ -1109,19 +1109,19 @@ GPBenchmark benchmark_gp(const Dataset& data, const GPOptions& options) {
     return benchmark_stats;
 }
 
-CrossoverTiming benchmark_crossover(std::size_t Arbols, int profundidad,
+CrossoverTiming benchmark_crossover(std::size_t trees, int profundidad,
                                       std::size_t variables,
                                       std::uint64_t seed,
                                       std::size_t batch_pairs) {
-    if (Arbols < 2 || Arbols % 2 != 0 || variables == 0) {
-        throw std::invalid_argument("Arbols debe ser par >= 2 y variables >= 1");
+    if (trees < 2 || trees % 2 != 0 || variables == 0) {
+        throw std::invalid_argument("trees debe ser par >= 2 y variables >= 1");
     }
     validar_profundidad_en_argumento(profundidad);
 
     std::mt19937_64 rng(seed);
     using clock = std::chrono::steady_clock;
 
-    const std::size_t total_pairs = Arbols / 2;
+    const std::size_t total_pairs = trees / 2;
     const std::size_t pairs_per_batch =
         (batch_pairs == 0 || batch_pairs > total_pairs) ? total_pairs : batch_pairs;
 
@@ -1146,17 +1146,17 @@ CrossoverTiming benchmark_crossover(std::size_t Arbols, int profundidad,
 
         const auto batch_start = clock::now();
         for (std::size_t pair_idx = 0; pair_idx < current_batch_count; ++pair_idx) {
-            auto generated_hijoren =
+            auto hijos_generados =
                 crossover(*parent_pairs[pair_idx].first, *parent_pairs[pair_idx].second, rng);
-            (void)generated_hijoren;
+            (void)hijos_generados;
         }
         const auto batch_stop = clock::now();
         total_seconds += std::chrono::duration<double>(batch_stop - batch_start).count();
     }
 
-    return {profundidad, Arbols, 2 * pairs_per_batch, total_pairs, total_seconds,
+    return {profundidad, trees, 2 * pairs_per_batch, total_pairs, total_seconds,
             total_seconds / static_cast<double>(total_pairs),
-            total_Nodos / static_cast<double>(Arbols)};
+            total_Nodos / static_cast<double>(trees)};
 }
 
 void run_tests() {
