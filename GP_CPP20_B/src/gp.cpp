@@ -276,7 +276,7 @@ private:
             return crea_nodo_operador(binary_tipo, std::move(hijo_izq), std::move(hijo_der));
         }
 
-        if (input_text_.compare(cursor_, 5, "RaizC(") == 0) {
+        if (input_text_.compare(cursor_, 5, "sqrt(") == 0) {
             cursor_ += 5;
             Arbol hijo_Nodo = parse();
             expect(')');
@@ -383,7 +383,7 @@ bool looks_like_header(const std::string& line) {
 
 // Representa un individuo dentro de la poblacion evolutiva
 struct Individual {
-    Arbol Arbol;
+    Arbol arbol;
     double fitness_score = 0.0;
     std::uint64_t structure_hash = 0;
 };
@@ -578,7 +578,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
 
             const auto crossover_start = clock::now();
             auto [hijo_one, hijo_two] = profundidad_protected_crossover(
-                *parent_one.Arbol, *parent_two.Arbol, options.max_profundidad, rng);
+                *parent_one.arbol, *parent_two.arbol, options.max_profundidad, rng);
             hijo_one = maybe_fold(std::move(hijo_one));
             hijo_two = maybe_fold(std::move(hijo_two));
             if (benchmark_stats) {
@@ -603,12 +603,12 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
                 options.skip_duplicates
                     ? (selected_parent.structure_hash != 0ULL
                            ? selected_parent.structure_hash
-                           : compute_Arbol_hash(*selected_parent.Arbol))
+                           : compute_Arbol_hash(*selected_parent.arbol))
                     : 0ULL;
 
             const auto mutation_start = clock::now();
             Arbol mutated_Arbol = profundidad_protected_mutation(
-                *selected_parent.Arbol, variable_count, options.max_profundidad, rng);
+                *selected_parent.arbol, variable_count, options.max_profundidad, rng);
             mutated_Arbol = maybe_fold(std::move(mutated_Arbol));
             if (benchmark_stats) {
                 benchmark_stats->mutation_seconds +=
@@ -653,7 +653,7 @@ GPResult run_gp_internal(const Dataset& data, const GPOptions& options, GPBenchm
 
     const Individual& overall_best =
         *std::min_element(population.begin(), population.end(), better);
-    final_result.best = clone(*overall_best.Arbol);
+    final_result.best = clone(*overall_best.arbol);
     final_result.best_fitness = overall_best.fitness_score;
 
     if (benchmark_stats) {
@@ -746,7 +746,7 @@ RaizCNodo::RaizCNodo(Arbol hijo_Nodo) : hijos_Nodo_(std::move(hijo_Nodo)) {
 
 double RaizCNodo::eval_fila(const double* variables, std::size_t variable_count) const {
     const double hijo_value = hijos_Nodo_->eval_fila(variables, variable_count);
-    return std::sqrt(hijo_value > 0.0 ? hijo_value : 0.0);
+    return std::sqrt(hijo_value < 0.0 ? 0.0 : hijo_value);
 }
 
 void RaizCNodo::eval_chunk(const double* const* filas, std::size_t variable_count,
@@ -754,7 +754,7 @@ void RaizCNodo::eval_chunk(const double* const* filas, std::size_t variable_coun
     hijos_Nodo_->eval_chunk(filas, variable_count, fila_count, output_buffer);
     for (std::size_t fila_indice = 0; fila_indice < fila_count; ++fila_indice) {
         const double hijo_value = output_buffer[fila_indice];
-        output_buffer[fila_indice] = std::sqrt(hijo_value > 0.0 ? hijo_value : 0.0);
+        output_buffer[fila_indice] = std::sqrt(hijo_value < 0.0 ? 0.0 : hijo_value);
     }
     // Cambio: implementa eval_chunk evaluando el subarbol hijo en bloque y aplicando
     // la raiz cuadrada protegida sobre `output_buffer` en memoria contigua.
@@ -922,7 +922,7 @@ Arbol simplify_Constantes(Arbol rais) {
         if (RaizC_Nodo.hijos().tipo() == TipoNodo::Constante) {
             const auto& Constante_hijo = static_cast<const ConstanteNodo&>(RaizC_Nodo.hijos());
             const double raw_value = Constante_hijo.value();
-            return std::make_unique<ConstanteNodo>(std::sqrt(raw_value > 0.0 ? raw_value : 0.0));
+            return std::make_unique<ConstanteNodo>(std::sqrt(raw_value < 0.0 ? 0.0 : raw_value));
         }
         return rais;
     }

@@ -69,8 +69,8 @@ Args parse_args(int argc, char** argv) {
         else if (key == "--file") opts.file = value;
         else if (key == "--history") opts.history = value;
         else if (key == "--count") opts.count = parse_unsigned(key, value);
-        else if (key == "--profundidad") opts.profundidad = std::stoi(value);
-        else if (key == "--Arbols") opts.Arbols = parse_unsigned(key, value);
+        else if (key == "--depth") opts.profundidad = std::stoi(value);
+        else if (key == "--trees") opts.Arbols = parse_unsigned(key, value);
         else if (key == "--population") opts.population = parse_unsigned(key, value);
         else if (key == "--generations") opts.generations = parse_unsigned(key, value);
         else if (key == "--variables") opts.variables = parse_unsigned(key, value);
@@ -97,7 +97,7 @@ void print_help() {
 
   gp_b --test
   gp_b --demo [--data=data/ejemplo.csv]
-  gp_b --bench-crossover [--Arbols=10000] [--depths=7,9,10,12,15]
+  gp_b --bench-crossover [--trees=10000] [--depths=7,9,10,12,15]
                           [--variables=2] [--seed=5] [--batch-pairs=0]
   gp_b --bench-gp [--data=dataset.csv] [--population=5000]
                   [--depths=7,9,12] [--generations=100] [--seed=5] [--history=archivo.csv]
@@ -105,7 +105,7 @@ void print_help() {
   gp_b --eval-file --file=arboles.txt [--data=dataset.csv]
        Lee una expresion por linea e imprime MSE (17 digitos), profundidad,
        nodos y la expresion, separados por tabuladores (para comparar con A y C).
-  gp_b --export-Arbols [--count=100] [--profundidad=5] [--variables=2] [--seed=5] [--full]
+  gp_b --export-trees [--count=100] [--depth=5] [--variables=2] [--seed=5] [--full]
        Escribe arboles crecimiento_aleatorio (o crecimiento_completo) sin perdida, uno por linea.
 
 El CSV debe tener cabecera opcional, x1,x2,...,y, y como ultima columna.
@@ -131,7 +131,7 @@ void run_gp_benchmark(const gp::Dataset& data, const std::vector<int>& depths,
     if (!args.history.empty()) {
         history.open(args.history);
         if (!history) throw std::runtime_error("No se pudo crear: " + args.history);
-        history << "profundidad\tgeneration\tbest_mse\n" << std::setprecision(17);
+        history << "depth\tgeneration\tbest_mse\n" << std::setprecision(17);
     }
     for (int profundidad : depths) {
         gp::GPOptions opts;
@@ -167,11 +167,11 @@ void run_gp_benchmark(const gp::Dataset& data, const std::vector<int>& depths,
             std::fprintf(stderr, "  prof %d  tiempo de imprimir el avance (descontado): %.3f ms\n",
                          profundidad, std::chrono::duration<double, std::milli>(paused).count());
         }
-        std::cout << "profundidad ||  population  ||  generations  ||  elapsed_seconds  ||  best_mse \n";
+        std::cout << "depth ||  population  ||  generations  ||  elapsed_seconds  ||  best_mse \n";
         std::cout << profundidad << "     ||     " << opts.population_size << "      ||   "
                   << opts.generations << "     ||     " << std::setprecision(9) << seconds
                   << "  ||    " << result.best_fitness << std::endl;
-        std::cout << "best_expresion\n\"" << result.best->expresion() << "\"\n";
+        std::cout << "best_expression\n\"" << result.best->expresion() << "\"\n";
         std::cout.flush();
         if (history) {
             const auto& per_generation = result.best_fitness_per_generation;
@@ -214,8 +214,8 @@ int main(int argc, char** argv) {
             }
         } else if (args.mode == "--bench-crossover") {
             const auto depths = parse_depths(args.depths.empty() ? "7,9,10,12,15" : args.depths);
-            std::cout << "profundidad  ||  Arbols  ||  resident_Arbols  ||  crossovers  ||  elapsed_seconds,"
-                         "mean_seconds_per_crossover  ||  mean_Nodos\n";
+            std::cout << "depth  ||  trees  ||  resident_trees  ||  crossovers  ||  elapsed_seconds,"
+                         "mean_seconds_per_crossover  ||  mean_nodes\n";
             for (int profundidad : depths) {
                 const auto time = gp::benchmark_crossover(args.Arbols, profundidad,
                                                             args.variables, args.seed,
@@ -239,7 +239,7 @@ int main(int argc, char** argv) {
                 std::cout << gp::fitness(*Arbol, data) << '\t' << gp::Arbol_profundidad(*Arbol) << '\t'
                           << gp::num_Nodo(*Arbol) << '\t' << line << '\n';
             }
-        } else if (args.mode == "--export-Arbols") {
+        } else if (args.mode == "--export-trees") {
             std::mt19937_64 rng(args.seed);
             for (std::size_t i = 0; i < args.count; ++i) {
                 const gp::Arbol Arbol = args.full ? gp::crecimiento_completo(args.profundidad, args.variables, rng)
