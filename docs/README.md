@@ -62,24 +62,26 @@ se crean hijos y se conservan los mejores:
 
 ## 2. Las funciones del manual, una por una
 
-| Manual | A (`GP_JL_A/src/GPA.jl`) | B (`GP_CPP20_B/src/gp.cpp`) | C (`GP_JL_C/src/GPC.jl`) | Qué hace |
+| Manual | A (`GP_JL_A_v6/src/GPA.jl`) | B (`GP_CPP20_B/src/gp.cpp`) | C (`GP_JL_C/src/GPC.jl`) | Qué hace |
 |---|---|---|---|---|
-| `expression()` | `expression(n, prec)` | `Node::expression(prec)` | `expression(t, prec)` | Árbol → texto |
-| `eval(vector)` | `evaluate(n, x)` | `Node::eval(x)` | `eval_row(t, x)` | Valor del árbol en una fila |
-| fitness (MSE) | `fitness(t, data)` | `fitness(t, data)` | `fitness(t, data, S)` | Error cuadrático medio |
-| `grow_random` | `grow_random(d, nv, rng)` | `grow_random(d, nv, rng)` | `grow_random(d, nv, rng)` | Árbol de profundidad ≤ d |
-| `grow_full` | `grow_full(d, nv, rng)` | `grow_full(d, nv, rng)` | `grow_full(d, nv, rng)` | Árbol con todas las hojas a profundidad d |
+| `expression()` | `expression(n, prec)` | `Nodo::expresion(prec)` | `expression(t, prec)` | Árbol → texto |
+| `eval(vector)` | `evaluate(n, x)` | `Nodo::eval(x)` | `eval_row(t, x)` | Valor del árbol en una fila |
+| fitness (MSE) | `fitness(t, data)` | `fitness(t, data, corte)` | `fitness(t, data, S)` | Error cuadrático medio |
+| `grow_random` | `grow_random(d, nv, rng)` | `crecimiento_aleatorio(d, nv, rng)` | `grow_random(d, nv, rng)` | Árbol de profundidad ≤ d |
+| `grow_full` | `grow_full(d, nv, rng)` | `crecimiento_completo(d, nv, rng)` | `grow_full(d, nv, rng)` | Árbol con todas las hojas a profundidad d |
 | `clone` | `clone(n)`: copia nodo por nodo | `clone(n)`: copia nodo por nodo | `clone(t) = t` (comparte) | Copia independiente |
 | `crossover(a, b)` | `crossover` | `crossover` | `crossover` | Dos hijos que intercambian un subárbol |
 | `mutation(tree)` | `mutation` | `mutation` | `mutation` | Hijo con un subárbol nuevo al azar |
-| `depth_protected_crossover` | igual | igual | igual | Crossover cuyos hijos no pasan `max_depth` |
-| `depth_protected_mutation` | igual | igual | igual | Mutación que no pasa `max_depth` |
+| `depth_protected_crossover` | igual | `profundidad_protected_crossover` | igual | Crossover cuyos hijos no pasan `max_depth` |
+| `depth_protected_mutation` | igual | `profundidad_protected_mutation` | igual | Mutación que no pasa `max_depth` |
 | `full_gp` | `full_gp(data, opts)` | `full_gp(data, opts)` | `full_gp(data, opts)` | El algoritmo completo |
 | benchmark de crossover | `benchmark_crossover` | `benchmark_crossover` | `benchmark_crossover` | Parte 4 B del manual |
 | benchmark del GP | `--bench-gp` en `main.jl` | `--bench-gp` en `main.cpp` | `--bench-gp` en `main.jl` | Parte 4 C del manual |
 
 Las tres implementaciones aceptan las mismas opciones de línea de comandos
 (`--test`, `--demo`, `--bench-crossover`, `--bench-gp`, `--eval-file`, `--export-trees`).
+A y C escriben los resultados de los benchmarks en CSV; B, desde el 28 de noviembre, separa
+las columnas con `||`.
 
 ### 2.1 Crear árboles: `grow_full` y `grow_random`
 
@@ -93,8 +95,9 @@ en profundidad 12 y unos 15,200 en profundidad 15.
 ### 2.2 Clonar
 
 El manual exige que clonar cree una estructura nueva ("copiar la referencia no basta"),
-para que modificar al hijo no modifique al padre. A y B copian nodo por nodo. C no
-necesita copiar: **sus nodos nunca se modifican**, así que compartirlos es seguro (el
+para que modificar al hijo no modifique al padre. A y B copian nodo por nodo (para
+crossover y mutación, A copia solo los nodos internos y comparte las hojas, que en A son
+inmutables). C no necesita copiar: **sus nodos nunca se modifican**, así que compartirlos es seguro (el
 profesor aprobó "compartir subárboles en vez de copiarlos"). Por eso `clone` de C
 devuelve el mismo árbol.
 
@@ -131,23 +134,33 @@ mismo nivel**. Como la mayoría de los nodos están al fondo, cerca del 70% de l
 intercambian hojas y casi la mitad de las mutaciones cambian una hoja por otra. **Los hijos
 se parecen muchísimo a sus padres**, y por eso el cache de C funciona tan bien.
 
+**La mutación protegida no es igual en las tres.** A y C eligen el nodo y sortean la
+profundidad del subárbol nuevo entre 0 y lo que queda hasta `max_depth`, así que nunca
+fallan. B (desde el 27 de noviembre) hace hasta 128 intentos: en cada uno sortea un nodo y
+una profundidad entre 0 y `max_depth`, genera el subárbol y lo acepta si cabe; si ninguno
+cabe, devuelve una copia del padre.
+
 ### 2.6 El GP completo (`full_gp`)
 
 - N debe ser múltiplo de 4: N/4 crossovers dan N/2 hijos y N/2 mutaciones dan los otros N/2.
 - Población inicial: 100% `grow_full`. Benchmark: N = 5,000, profundidades 7, 9 y 12
   (cada una en un comando aparte), 100 generaciones (el manual no las fija; se acordó 100),
   semilla 5 en los scripts de benchmark, reportando el mejor MSE de cada generación (`--history`).
-  Sin `--seed`, B y C eligen una semilla al azar y la imprimen (A usa 5). Las
+  Sin `--seed`, C elige una semilla al azar y la imprime; A y B usan 5. Las
   mediciones de la sección 7.1 son de una versión anterior y usan 10 generaciones; las de
   la sección 7.2 usan el protocolo actual.
-- Reemplazo con **orden estable**: en un empate de MSE gana el que llegó primero. Las tres
-  implementaciones lo hacen igual.
+- Reemplazo con **orden estable** en A y C: en un empate de MSE gana el que llegó primero.
+  B ordena con `std::sort` y `std::partial_sort`, que no son estables.
+- Padres: A y C los sacan al azar de la bolsa del torneo, como dice el manual. B, por
+  defecto, ordena la bolsa y los toma en orden (la mejor mitad para crossover y la peor
+  para mutación); con `--no-order` los saca al azar.
 
 ### 2.7 Los dos benchmarks (protocolo acordado con el profesor)
 
 - **Crossover:** 10,000 árboles completos **en memoria al mismo tiempo** (si no alcanza la
   RAM, de 5,000 en 5,000: `--batch-pairs=2500`), profundidades 7, 9, 10, 12 y 15, 5,000
-  cruces. Solo se cronometra el crossover. Los hijos se liberan cada 16 cruces, fuera del
+  cruces. Solo se cronometra el crossover. En A y C los hijos se liberan cada 16 cruces,
+  fuera del cronómetro; en la versión actual de B cada hijo se destruye dentro del
   cronómetro.
 - **GP completo:** el tiempo total de `full_gp`, con el dataset oficial `datos/dataset3a.csv`.
   El mejor MSE de cada generación se muestra en pantalla mientras corre (por stderr; el
@@ -185,19 +198,29 @@ Casi todas las técnicas de la sección 5 atacan uno de estos cuatro costos:
 
 ## 4. Las tres implementaciones
 
-### 4.1 A: convencional de alto nivel (Julia)
+### 4.1 A: convencional de alto nivel (Julia, `GP_JL_A_v6`)
 
 La jerarquía de tipos del manual: `NodeInternal` (operador, izquierdo, derecho),
-`NodeVariable` y `NodeConstant`. Es la referencia: no compite y no tiene las
-optimizaciones de B y C. C reproduce exactamente sus corridas, lo que sirve para verificar C.
+`NodeVariable` y `NodeConstant`. Es la referencia: no compite, y C reproduce exactamente
+sus corridas, lo que sirve para verificar C. La sexta versión (la actual) conserva el árbol,
+los operadores y el consumo del generador, pero dentro del GP evalúa con una lista postfija
+por bloques de 512 filas (A2) y clona compartiendo las hojas (A3). `fitness`, la evaluación
+de referencia del manual, sigue siendo recursiva y fila por fila.
 
 ### 4.2 B: convencional de bajo nivel (C++20)
 
-Cada nodo es un objeto independiente enlazado con `std::unique_ptr`; clonar copia nodo por
-nodo. Todo lo que se optimizó es "ingeniería" (memoria, evaluación, compilación), sin
-cambiar la representación clásica.
+Desde el 27 de noviembre, B usa una **clase por tipo de nodo**: `Nodo` es una clase base
+abstracta con métodos virtuales (`eval_fila`, `eval_chunk`, `expresion`, `clone`, …) y sus
+subclases son `ConstanteNodo`, `VariableNodo`, `RaizCNodo` y, debajo de `OpBinariaNodo`,
+`SumaNodo`, `RestaNodo`, `MultiplicaNodo` y `DivideNodo`. Los nodos se enlazan con
+`std::unique_ptr` y clonar copia nodo por nodo. El 29 de noviembre los nombres del código
+pasaron al español. La sección 5 separa sus técnicas actuales (B-a a B-h) de las de la
+versión anterior (B1 a B12), que ya no están en el código.
 
-![Nodo de B y de C en memoria](img/12_nodo_memoria.svg)
+La figura compara el nodo de la versión anterior de B (32 bytes, sin métodos virtuales)
+con el de C:
+
+![Nodo de B (versión anterior) y de C en memoria](img/12_nodo_memoria.svg)
 
 ### 4.3 C: no convencional (Julia)
 
@@ -214,25 +237,35 @@ a una lista postfija (C12) cuyas instrucciones son operaciones vectoriales sobre
 
 ## 5. Catálogo de técnicas de eficiencia
 
-Todas dan **exactamente el mismo resultado** que la versión sin la técnica (la sección 6
-explica por qué). "Nuevo" = agregado en esta revisión; el resto ya existía.
+En A y C, todas dan **exactamente el mismo resultado** que la versión sin la técnica (la
+sección 6 explica por qué). En la versión actual de B no: el plegado, el corte temprano y el
+orden de los padres cambian la corrida (ver B-c, B-d y B-e). "Nuevo" = agregado en la
+revisión del 20 al 28 de noviembre.
 
 ### Resumen
 
 | # | Técnica | Implementación | Qué ataca | Ganancia medida | Estado |
 |---|---|---|---|---|---|
-| B1 | Asignador propio de nodos (`NodePool`) | B | crear/destruir | ver README de B | existente |
-| B2 | Nodo de 32 bytes con unión valor/índice | B | memoria | ~7 → ~4.8 GB estimados en el benchmark de prof. 15 | existente |
-| B3 | Clonar y registrar puntos de corte en una pasada | B | trabajo extra | crossover 1.1-1.6× | existente |
-| B4 | Crossover protegido en O(1) por intento | B, A, C | trabajo extra | no recorre los hijos en cada intento | existente |
-| B5 | Hojas resueltas en el padre; variables validadas una vez | B | trabajo extra / saltos | ~1.6× con MSVC | existente |
-| B6 | **Evaluación sin saltos** | B | saltos | evaluación 1.9× (g++), 2.6× (clang) | nuevo |
-| B7 | **Plegado de constantes** | B | trabajo extra | 7-18% del GP | nuevo |
-| B8 | **Corte temprano exacto + orden estable** | B | trabajo extra | 8-29% de la evaluación de hijos | nuevo |
-| B9 | **Árboles generados en preorden** | B | memoria | crossover 1.4-2.0× | nuevo |
-| B10 | Compilación Release con LTO; probar clang-cl | B | código máquina | clang 1.2-1.4× sobre g++ en el GP | recomendación |
-| B11 | **Evaluar primero los hijos de mejores padres** | B, C | trabajo extra | 5-6.6% del GP (B, dataset3a) | nuevo |
-| B12 | **Hijos idénticos a su padre: MSE del padre, sin evaluar** | B, C | trabajo extra | 5.5-7% del GP (B y C, Windows) | nuevo |
+| B-a | Una clase por tipo de nodo, con etiqueta `TipoNodo` en vez de `dynamic_cast` | B actual | despacho de tipos | sin medición aislada | actual |
+| B-b | **Evaluación por bloques de 64 filas** (`eval_chunk`) | B actual | recorrer el árbol en cada fila | sin medición aislada | actual |
+| B-c | Plegado que **reemplaza** el subárbol constante en el árbol | B actual | trabajo extra | sin medición aislada | actual; **cambia la corrida** |
+| B-d | Corte temprano contra el peor padre | B actual | trabajo extra | sin medición aislada | actual; **no es exacto** |
+| B-e | Padres tomados en orden de MSE | B actual | (cambia la selección) | — | actual; **cambia la corrida** |
+| B-f | Hijos de mutación idénticos a su padre, por hash de 64 bits | B actual | trabajo extra | sin medición aislada | actual; mismo resultado |
+| B-g | Crossover protegido: métricas en un recorrido y clonar solo al encontrar un par válido | B actual | trabajo extra | sin medición aislada | actual |
+| B-h | Compilación: `/O2 /GL /LTCG`, `-O3 -flto`, `-ffp-contract=off`, AVX2 opcional | B actual | código máquina | — | actual |
+| B1 | Asignador propio de nodos (`NodePool`) | B anterior | crear/destruir | ver historial de B | ya no está en B |
+| B2 | Nodo de 32 bytes con unión valor/índice | B anterior | memoria | ~7 → ~4.8 GB estimados en el benchmark de prof. 15 | ya no está en B |
+| B3 | Clonar y registrar puntos de corte en una pasada | B anterior | trabajo extra | crossover 1.1-1.6× | ya no está en B |
+| B4 | Crossover protegido en O(1) por intento | B anterior, A, C | trabajo extra | no recorre los hijos en cada intento | en A y C; B actual tiene su versión (B-g) |
+| B5 | Hojas resueltas en el padre; variables validadas una vez | B anterior | trabajo extra / saltos | ~1.6× con MSVC | ya no está en B |
+| B6 | **Evaluación sin saltos** | B anterior | saltos | evaluación 1.9× (g++), 2.6× (clang) | ya no está en B |
+| B7 | **Plegado de constantes** | B anterior | trabajo extra | 7-18% del GP | ya no está en B (B-c lo reemplaza) |
+| B8 | **Corte temprano exacto + orden estable** | B anterior | trabajo extra | 8-29% de la evaluación de hijos | ya no está en B (B-d lo reemplaza) |
+| B9 | **Árboles generados en preorden** | B anterior | memoria | crossover 1.4-2.0× | ya no está en B |
+| B10 | Compilación Release con LTO; probar clang-cl | B anterior | código máquina | clang 1.2-1.4× sobre g++ en el GP | reemplazado por B-h |
+| B11 | **Evaluar primero los hijos de mejores padres** | B anterior, C | trabajo extra | 5-6.6% del GP (B, dataset3a) | en C; ya no está en B |
+| B12 | **Hijos idénticos a su padre: MSE del padre, sin evaluar** | B anterior, C | trabajo extra | 5.5-7% del GP (B y C, Windows) | en C; en B actual solo para mutación (B-f) |
 | C1 | Nodos inmutables y subárboles compartidos | C | copias | clonar = 0 | existente |
 | C2 | Copia de camino | C | copias | ~1,000× menos nodos en prof. 15 | existente |
 | C3 | Metadatos en el nodo (tamaño, altura, mayor variable) | C | trabajo extra | O(1) en vez de O(n) | existente / ampliado |
@@ -246,9 +279,82 @@ explica por qué). "Nuevo" = agregado en esta revisión; el resto ya existía.
 | C11 | **Compactación del grafo** en corridas largas | C | memoria | memoria acotada | nuevo |
 | C12 | **Lista postfija** (híbrida: hasta 512 instrucciones) | C | recorrer el árbol en cada fila | con C13: 1.8-2.2× del GP (modelo en C++) | nuevo |
 | C13 | **Cache al reusarse** en subárboles chicos (4 ≤ tamaño < S) | C | subárboles chicos recalculados | (con C12) | nuevo |
-| C14 | **Operaciones vectoriales** sobre la lista postfija (vectores de 64 filas) | C | decidir cada instrucción en cada fila | 3.5-4.4× sobre C12 + C13 (modelo en C++) | nuevo; aceptado por el profesor como operaciones vectoriales; `--no-vector` lo apaga |
-| A1 | Hijos con una unión concreta de tipos | A, C | despacho dinámico | — | existente |
+| C14 | **Operaciones vectoriales** sobre la lista postfija (vectores de 64 filas) | C | decidir cada instrucción en cada fila | 3.5-4.4× sobre C12 + C13 (modelo en C++); C12-C14 juntos en Julia: ~16× en prof. 12 | nuevo; aceptado por el profesor como operaciones vectoriales; `--no-vector` lo apaga |
+| A1 | Hijos con una unión concreta de tipos | A | despacho dinámico | — | existente |
+| A2 | **Lista postfija por bloques de 512 filas** con plegado e instrucciones fusionadas | A (v6) | recorrer el árbol en cada fila | sin medición aislada | v6 |
+| A3 | Clon que comparte las hojas y anota los cortes en la misma pasada | A (v6) | copias | sin medición aislada | v6 |
 | P1 | Calentamiento JIT, liberación fuera del cronómetro | todas | medición justa | — | existente |
+
+### B actual (desde el 27 de noviembre)
+
+Raúl reescribió B el 27 de noviembre y el 29 tradujo los nombres al español. Estas son sus
+técnicas; ninguna se ha medido por separado todavía. El 29 de noviembre se comprobó, con
+dataset3a, población 400, profundidad 6, 15 generaciones y semilla 3, que apagar el
+plegado, el corte o el orden cambia el mejor MSE final (0.4354 con todo activo; 0.3984,
+0.4159 y 0.4222 sin cada uno), y que apagar la detección de hijos idénticos no lo cambia.
+
+#### B-a. Una clase por tipo de nodo (`Nodo` y subclases, `TipoNodo`)
+
+Cada tipo de nodo es una clase con sus métodos virtuales. Para saber qué tipo es un nodo,
+cada clase devuelve una etiqueta de un byte (`TipoNodo`), y el código usa `static_cast` en
+un `switch` en vez de `dynamic_cast`, que es más lento.
+
+#### B-b. Evaluación por bloques de 64 filas (`fitness`, `eval_chunk`)
+
+`fitness` recorre el dataset de 64 en 64 filas (`kChunkSize`). Para cada bloque, el árbol se
+recorre una sola vez: cada nodo llena un arreglo de 64 valores y un operador binario combina
+el de su hijo izquierdo con el del derecho. Así el costo de visitar un nodo (una llamada
+virtual) se reparte entre 64 filas. El error se suma fila por fila, en orden, así que el MSE
+de un árbol es el mismo que fila por fila; `verificar_con_b.jl` lo compara con A y C. (`gp.hpp`
+declara además una lista postfija, `FlatProgram`, que no está implementada.)
+
+#### B-c. Plegado que reemplaza el subárbol (`simplify_Constantes`; `--no-fold` lo apaga)
+
+Se aplica a cada árbol de la población inicial y a cada hijo: un subárbol sin variables se
+**sustituye en el árbol** por un nodo constante con su valor. El MSE de ese árbol no cambia,
+pero el árbol sí: tiene menos nodos, así que en adelante el crossover y la mutación eligen
+entre otros puntos de corte, y la expresión impresa sale simplificada. Por eso la corrida
+es distinta con y sin `--no-fold`. (B7 y C9 guardan el valor sin tocar el árbol.)
+
+#### B-d. Corte temprano contra el peor padre (`fitness` con corte; `--no-cut` lo apaga)
+
+El umbral es el MSE del **peor individuo de la población actual**. Al final de cada bloque de
+64 filas, si la suma parcial ya pasa `umbral × filas`, el hijo deja de evaluarse y recibe el
+umbral como MSE (no `+Inf`). Sobreviven los N/2 mejores hijos, no los que superan al peor
+padre: si menos de N/2 hijos quedan bajo el umbral, alguno cortado sobrevive con un MSE que
+no es el suyo, y eso cambia los torneos siguientes. (B8 y C10 usan el (N/2)-ésimo mejor
+hijo como umbral y dan `+Inf`, por eso son exactos.)
+
+#### B-e. Padres en orden de MSE (`order_by_parent`; `--no-order` lo apaga)
+
+La bolsa de ganadores del torneo se ordena por MSE y los padres se toman en ese orden: los
+N/4 crossovers usan la mejor mitad de la bolsa y las N/2 mutaciones la peor mitad. El
+manual dice que los padres se sacan al azar de la bolsa, que es lo que hace `--no-order`.
+(B11 y C solo cambian el **orden en que se evalúan** los hijos, no quiénes son los padres.)
+
+#### B-f. Hijos de mutación idénticos a su padre (`compute_Arbol_hash`; `--no-dup` lo apaga)
+
+Cada individuo guarda un hash de 64 bits de su árbol (estructura, operadores, índices de
+variable y bits de las constantes). Si un hijo de mutación tiene el mismo hash que su padre,
+recibe el MSE del padre sin evaluarse. Solo se aplica a la mutación.
+
+#### B-g. Crossover protegido sin clonar en vano (`profundidad_protected_crossover`)
+
+Recorre cada padre una vez para anotar la profundidad y la altura de cada nodo en preorden
+(`collect_metrics`). Cada uno de los hasta 128 intentos se revisa en O(1) con la regla de la
+sección 2.5, y los padres solo se clonan cuando se encontró un par válido.
+
+#### B-h. Compilación
+
+`CMakeLists.txt`: MSVC con `/O2 /GL` y `/LTCG /OPT:REF /OPT:ICF`; g++ y clang con `-O3 -flto`;
+clang-cl con `-O3`. Fuera de MSVC se usa `-ffp-contract=off` para que el compilador no
+fusione multiplicación y suma (FMA) y el MSE siga siendo idéntico al de A y C. `-DGP_AVX2=ON`
+agrega instrucciones AVX2.
+
+### Versión anterior de B (hasta el 26 de noviembre; ya no está en el código)
+
+Se conserva como historial: explica de dónde salen los números de B de la sección 7 y qué
+ideas se probaron. B4 sigue en A y C, B11 y B12 siguen en C.
 
 ### B1. Asignador propio de nodos (`detail::NodePool`, `include/gp.hpp`)
 
@@ -594,12 +700,32 @@ fila por fila, en el mismo orden y con el mismo corte: el MSE es idéntico bit a
 | C12 + C13 (lista fila por fila) | 17.4 s | 29.8 s | 66.0 s |
 | C12 + C13 + C14 (operaciones vectoriales) | 4.7 s | 8.4 s | 15.0 s |
 
-Mismo historial del mejor MSE en las tres profundidades. Falta medirlo en Julia.
+Mismo historial del mejor MSE en las tres profundidades. En Julia se midió el conjunto de
+C12, C13 y C14 (sección 7.2): profundidad 9, de 50.3-53.4 s a 2.9 s; profundidad 12, de
+101.5-112.2 s a 6.5 s, con el mismo mejor MSE. Falta medir cada técnica por separado en
+Julia.
 
 ### A1. Hijos con una unión concreta de tipos (A y la versión anterior de C)
 
 `left::Union{NodeInternal, NodeVariable, NodeConstant}` en vez del tipo abstracto `Node`:
 Julia sabe en compilación qué método llamar y la recursión no paga despacho dinámico.
+
+### A2. Lista postfija por bloques de 512 filas (`_compile_node!`, `_fitness_fast`; A v6)
+
+Dentro de `full_gp`, A traduce cada árbol a una lista postfija. Al traducir pliega los
+subárboles sin variables (sin modificar el árbol) y fusiona un operador con su operando
+cuando este es una constante o, a la derecha, una variable (`x + c`, `c / x`, `… * x2`).
+Después ejecuta la lista por bloques de 512 filas: cada lugar de la pila es una columna de
+512 valores y cada instrucción es un ciclo `@simd` (operaciones vectoriales). El error se
+suma fila por fila, en el orden de las filas, igual que `fitness`; las pruebas comparan los
+dos con `isequal`, también en los bordes de los bloques (511, 512, 513, 961 y 1,025 filas).
+
+### A3. Clon que comparte las hojas (`_clone_slots!`; A v6)
+
+Para crossover y mutación, A copia solo los nodos internos y deja las hojas compartidas: en
+A las hojas son inmutables, así que compartirlas es seguro. En el mismo recorrido anota cada
+punto de corte con su profundidad y altura (como B3), y las listas se reutilizan entre
+llamadas. `clone`, la función pública, sigue copiando todo.
 
 ### P1. Medición justa (todas)
 
@@ -610,7 +736,7 @@ liberar hijos (cada 16 cruces) quedan fuera del cronómetro; un solo hilo.
 
 | Idea | Por qué no |
 |---|---|
-| Operaciones vectoriales en A | Se pueden (el profesor las aceptó), pero A se deja como referencia sencilla; B y C (C14) sí las usan |
+| Operaciones vectoriales en la evaluación de referencia de A | `fitness` se deja como el pseudocódigo del manual; dentro del GP, A v6 sí las usa (A2), igual que B (B-b) y C (C14) |
 | Paralelismo | **Prohibido** por el profesor |
 | Lista postfija también en árboles largos | 2.5× más lenta que la recursión con miles de instrucciones (por eso C12 es híbrida) |
 | Cache "perezoso" en todos los nodos (guardar hasta el segundo uso, también los ≥ S) | Medido en un modelo: mucho peor en prof. 12 (4.8 → 6.2 s); C13 lo usa solo en los chicos |
@@ -628,7 +754,8 @@ liberar hijos (cada 16 cruces) quedan fuera del cronómetro; un solo hilo.
 | Hilos, GPU | Paralelismo: prohibido. (Las operaciones vectoriales de un solo hilo sí se aceptaron: C14 y B) |
 | Optimizar constantes por búsqueda local; agregar seno | Mejoraría mucho el MSE, pero cambia el algoritmo y los operadores del manual |
 
-**Pendientes de medir o de preguntar al profesor:** medir C12 y C13 en Julia, y guardar en
+**Pendientes de medir o de preguntar al profesor:** medir por separado C12, C13 y C14 en
+Julia (juntas ya se midieron), medir la versión actual de B, y guardar en
 cache, por valor de la variable, los subárboles que dependen de una sola variable (dataset3a es una
 cuadrícula de 31 × 31, así que solo hay 31 valores de x1 y 31 de x2; cerca de la mitad del
 trabajo de evaluar la población inicial está en esos subárboles).
@@ -638,8 +765,8 @@ trabajo de evaluar la población inicial está en esos subárboles).
 ## 6. Cómo sabemos que todo da lo mismo
 
 **Por qué es bit a bit.** La aritmética de punto flotante (IEEE 754) es determinista: la
-misma operación sobre los mismos números da siempre el mismo resultado. Ninguna técnica
-cambia qué operaciones se hacen ni en qué orden se suman las filas:
+misma operación sobre los mismos números da siempre el mismo resultado. En A y C ninguna
+técnica cambia qué operaciones se hacen ni en qué orden se suman las filas:
 
 - la evaluación sin saltos calcula de más, pero **elige** el mismo resultado;
 - el plegado calcula una vez el mismo valor que se calcularía en cada fila;
@@ -651,21 +778,33 @@ cambia qué operaciones se hacen ni en qué orden se suman las filas:
 - el orden en que se evalúan los hijos no cambia el MSE de ninguno;
 - el preorden cambia dónde quedan los nodos en memoria, no qué árbol se genera.
 
+**La excepción es la versión actual de B.** Su evaluación sí da el mismo MSE que A y C para
+el mismo árbol (B-b). Pero tres de sus optimizaciones cambian el algoritmo: el plegado
+modifica el árbol (B-c), el corte temprano puede dejar sobrevivir a un hijo con un MSE que
+no es el suyo (B-d) y el orden cambia quiénes son los padres (B-e). Con esas opciones
+encendidas o apagadas, B hace corridas distintas.
+
 **Pruebas que lo comprueban** (todas pasan):
 
 | Comando | Qué comprueba |
 |---|---|
-| `gp_b --test` | Lo anterior, más: MSE idéntico a `Node::eval` en 400 árboles con datos extremos (con y sin plegado, también en hijos de crossover y mutación), plegado, preorden con el mismo consumo del generador, detección de hijos idénticos a su padre (mismos hijos y mismo consumo del generador en 3,000 cruces y mutaciones), y el GP igual con y sin `--no-fold --no-cut --no-order --no-dup` |
-| `julia GP_JL_C/main.jl --test` | 1,582 comprobaciones (1,598 con las de C12 a C14, que falta correr en Julia): registro de 24 bytes, operador sin saltos = con saltos (Inf, NaN, ceros), preorden, plegado, cache con y sin plegado, corte temprano, lista postfija alternada con la recursión (con y sin plegado, varios S y K, otro dataset, corte temprano e hijos), copia de camino, detección de hijos idénticos a su padre, tamaño automático del cache con 961 filas, y el GP igual con/sin cache, plegado, corte, orden, `--no-dup`, lista postfija, cache al reusarse y compactación |
-| `julia GP_JL_A/main.jl --test` | 1,116 comprobaciones de A |
-| `julia GP_JL_C/tools/cross_check.jl` | 56,116 comprobaciones: A y C generan los mismos árboles, los mismos hijos y la misma corrida completa |
-| `julia GP_JL_C/tools/verificar_con_b.jl gp_b` | 3,280 árboles generados por B evaluados por A, B y C: mismo MSE bit a bit |
+| `gp_b --test` | Versión actual: cinco comprobaciones (conteo de nodos, que el plegado reduzca una expresión de 9 a 7 nodos, su profundidad, un MSE exacto y que `benchmark_gp` corra). La versión anterior comprobaba además el MSE en 400 árboles con datos extremos, el preorden, la detección de hijos idénticos y el GP igual con y sin cada optimización |
+| `julia GP_JL_C/main.jl --test` | 1,598 comprobaciones (1,582 antes de C12 a C14): registro de 24 bytes, operador sin saltos = con saltos (Inf, NaN, ceros), preorden, plegado, cache con y sin plegado, corte temprano, lista postfija alternada con la recursión (con y sin plegado, varios S y K, otro dataset, corte temprano e hijos), copia de camino, detección de hijos idénticos a su padre, tamaño automático del cache con 961 filas, y el GP igual con/sin cache, plegado, corte, orden, `--no-dup`, lista postfija, cache al reusarse y compactación |
+| `julia GP_JL_A_v6/main.jl --test` | Las pruebas de A, más las de la v6: `_fitness_fast` igual a `fitness` (`isequal`) en 160 árboles, en casos especiales y en los bordes de los bloques de 512 filas, y el clon con hojas compartidas equivalente al clon completo |
+| `julia GP_JL_C/tools/cross_check.jl` | A y C generan los mismos árboles, los mismos hijos y la misma corrida completa (56,116 comprobaciones con la A original) |
+| `julia GP_JL_C/tools/verificar_con_b.jl gp_b` | 3,280 árboles generados por B evaluados por A, B y C: mismo MSE bit a bit. El 29 de noviembre A y C coincidieron en todos; B difirió en 11 (su raíz protegida convertía NaN en 0), ya corregido, y falta repetirlo |
 
-`correr_benchmarks.ps1` corre todo esto antes de medir.
+`correr_benchmarks.ps1` corre todo esto antes de medir. Las herramientas reciben la ruta de
+A (`GP_JL_A_v6`); ver el README de C.
 
 ---
 
 ## 7. Resultados
+
+> **Sobre B:** todos los números de B de esta sección son de la versión anterior de B (hasta
+> el 26 de noviembre). La versión actual (B-a a B-h) todavía no se ha medido con este
+> protocolo; `benchmarks\benchmark_B.ps1` la mide, aunque guarda sus resultados con el
+> formato `||` de B.
 
 ### 7.1 Versión anterior, contenedor Linux, `ejemplo.csv`, 10 generaciones
 
@@ -715,8 +854,13 @@ un hilo, población 5,000, semilla 5, un proceso por profundidad.
 
 | GP completo, C, 100 generaciones | Prof. 7 | Prof. 9 | Prof. 12 |
 |---|---|---|---|
-| Tiempo | 38.7 s | 50.3-53.4 s | 101.5-112.2 s (una corrida dio 131.8 s por ruido externo) |
-| Mejor MSE | 0.10998153 | 0.103945666 | 0.125202855 |
+| Tiempo, versión sin C12-C14 | 38.7 s | 50.3-53.4 s | 101.5-112.2 s (una corrida dio 131.8 s por ruido externo) |
+| **Tiempo, versión actual (29 nov)** | falta medir | **2.92-2.95 s** | **6.50-6.51 s** |
+| Mejor MSE (igual en las dos versiones) | 0.10998153 | 0.103945666 | 0.125202855 |
+
+La versión actual (lista postfija, cache al reusarse y operaciones vectoriales) da el mismo
+mejor MSE y la misma expresión que la anterior, unas 17 veces más rápido en profundidad 9 y
+unas 16 en profundidad 12. Cada profundidad se corrió dos veces, con el mismo resultado.
 
 En C la semilla importa: con las semillas 1 a 5, 7, 11, 42, 123 y 2026, la suma de las tres
 profundidades fue de 199 s (semilla 5, la más rápida y con el mejor MSE) a 267 s.
@@ -726,7 +870,8 @@ profundidades fue de 199 s (semilla 5, la más rápida y con el mejor MSE) a 267
 | Tiempo | 1,115.7 s (18.6 min) |
 | Mejor MSE | 0.411568995 |
 
-En profundidad 12, C es unas 10.6 veces más rápido que B (105 s contra 1,116 s). El MSE de
+En profundidad 12, la versión de C sin C12-C14 era unas 10.6 veces más rápida que esa
+versión de B (105 s contra 1,116 s). El MSE de
 B no se compara semilla por semilla con el de C: B usa otro generador aleatorio, así que con
 la semilla 5 hace otra corrida. Con 10 generaciones B tardaba unos 17 s por generación; con
 100, el promedio baja a unos 11 s, porque al converger la población el corte temprano y los
@@ -765,7 +910,7 @@ La medida usual es cuántos nodos por fila se evalúan por segundo (GPops/s):
 
 | Sistema | Velocidad | Cómo |
 |---|---|---|
-| B | 0.35-0.5 × 10⁹ (2.0-2.9 ns por nodo y fila) | fila por fila, 1 hilo, sin SIMD |
+| B (versión anterior) | 0.35-0.5 × 10⁹ (2.0-2.9 ns por nodo y fila) | fila por fila, 1 hilo, sin SIMD |
 | C | ~2-3 × 10⁹ equivalentes (estimado: hace en 37 s lo que a B le toma 204 s) | cache y subárboles compartidos, 1 hilo |
 | DynamicExpressions.jl (base de PySR) | ~1 × 10⁹ (607 ns para 6 nodos × 100 filas) | evaluación por lotes |
 | Intérprete MIMD con AVX2 (de Melo et al.) | 7.5 × 10⁹ en un núcleo | SIMD |
@@ -786,29 +931,35 @@ Detection in Symbolic Regression" (2025).
 ## 8. Cómo reproducir
 
 ```bash
-# B (Linux; en Windows ver GP_CPP20_B/README.md)
+# B (Linux; en Windows, Visual Studio deja gp_b.exe en GP_CPP20_B/out/build/x64-release/)
 cmake -S GP_CPP20_B -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ./build/gp_b --test
 # GP completo: un comando por profundidad (7, 9 y 12), 100 generaciones
-./build/gp_b --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_B_7.csv
+./build/gp_b --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_B_7.txt
 ./build/gp_b --bench-crossover --trees=10000 --depths=7,9,10,12,15 --variables=2
 
-# C y A
+# A
+julia --startup-file=no -O3 GP_JL_A_v6/main.jl --test
+julia --startup-file=no -O3 GP_JL_A_v6/main.jl --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_A_7.csv
+
+# C y la verificación cruzada (la ruta de A y la del dataset son opcionales)
 julia --startup-file=no -O3 GP_JL_C/main.jl --test
-julia --startup-file=no -O3 GP_JL_C/tools/cross_check.jl
-julia --startup-file=no -O3 GP_JL_C/tools/verificar_con_b.jl ./build/gp_b
+julia --startup-file=no -O3 GP_JL_C/tools/cross_check.jl GP_JL_A_v6 datos/dataset3a.csv
+julia --startup-file=no -O3 GP_JL_C/tools/verificar_con_b.jl ./build/gp_b GP_JL_A_v6 datos/dataset3a.csv
 julia --startup-file=no -O3 GP_JL_C/main.jl --bench-gp --data=datos/dataset3a.csv --population=5000 --depths=7 --generations=100 --history=historial_C_7.csv
 
-# Sin las dos optimizaciones pendientes de confirmar con el profesor (mismo resultado)
-./build/gp_b --bench-gp ... --no-fold --no-cut
-julia GP_JL_C/main.jl --bench-gp ... --no-fold --no-cut
+# C sin las optimizaciones pendientes de confirmar con el profesor (mismo resultado)
+julia GP_JL_C/main.jl --bench-gp ... --no-fold --no-cut --no-dup
+# En B las mismas banderas existen, pero --no-fold y --no-cut cambian la corrida (B-c, B-d)
+./build/gp_b --bench-gp ... --no-fold --no-cut --no-dup
 
 # C sin lista postfija ni cache al reusarse (versión anterior; mismo resultado)
 julia GP_JL_C/main.jl --bench-gp ... --no-tape --reuse-min-size=0
 ```
 
 En Windows, `correr_benchmarks.ps1` hace todo (pruebas, verificación cruzada y
-benchmarks); `-SinPendientes` mide sin plegado ni corte temprano. Corre cada profundidad
+benchmarks); `-SinPendientes` mide sin plegado, corte temprano ni detección de hijos
+idénticos. Corre cada profundidad
 del GP en un proceso aparte, con 100 generaciones, y guarda el mejor MSE de cada generación
 en `gp_historial_<impl>.csv`.
 

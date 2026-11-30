@@ -6,11 +6,13 @@ resultados**. Implementa todas las partes del manual (representacion, `expressio
 `eval`, MSE, `grow_random`, `grow_full`, clonacion, crossover, mutacion, versiones
 protegidas, GP completo, benchmarks y pruebas). No usa paquetes externos.
 
-Probado con Julia 1.13.4: `--test` (1,582 comprobaciones), `tools/cross_check.jl`
-(56,116 comprobaciones contra A, 0 fallos) y `tools/verificar_con_b.jl` (3,280 arboles
-contra B, 0 diferencias). La lista postfija, el cache al reusarse y las operaciones vectoriales
-(secciones 9 a 11) se agregaron despues y se midieron en un modelo de C en C++; sus pruebas
-suben `--test` a 1,598 comprobaciones y falta correrlas en Julia.
+Probado con Julia 1.13.4 antes de las secciones 9 a 11: `--test` (1,582 comprobaciones),
+`tools/cross_check.jl` (56,116 comprobaciones contra A, 0 fallos) y
+`tools/verificar_con_b.jl` (3,280 arboles contra B, 0 diferencias). La lista postfija, el
+cache al reusarse y las operaciones vectoriales (secciones 9 a 11) suben `--test` a 1,598
+comprobaciones. Con ellas, el GP completo ya se midio en Julia (ver "Medido en Julia"): da
+el mismo mejor MSE que la version anterior y es unas 16 veces mas rapido en profundidad 12.
+El 29 de noviembre, `verificar_con_b.jl` dio el mismo MSE en A y C en los 3,280 arboles.
 
 La explicacion detallada, con diagramas, esta en [`../docs/README.md`](../docs/README.md).
 
@@ -31,10 +33,10 @@ La explicacion detallada, con diagramas, esta en [`../docs/README.md`](../docs/R
 | Nodos | Un objeto por nodo; cada arbol es dueno de sus nodos | **Registros de 24 bytes en un arreglo**; los hijos son indices de 32 bits |
 | Poblacion | Bosque de arboles independientes | **Un solo grafo** (DAG) de subarboles compartidos |
 | Metadatos | Se recorren para calcularlos | **Tamano, altura y mayor variable guardados en cada nodo** (O(1)) |
-| Clonar | Copia nodo por nodo | **Innecesario**: un nodo nunca cambia, compartirlo es seguro |
+| Clonar | Copia nodo por nodo (A comparte las hojas, que son inmutables) | **Innecesario**: un nodo nunca cambia, compartirlo es seguro |
 | Crossover / mutacion | Clonar padres completos e intercambiar | **Copia de camino**: solo los nodos de la raiz al punto de corte |
-| Evaluacion | Recursiva, fila por fila | **Lista postfija con operaciones vectoriales de 64 filas** y **cache** en los nodos grandes y en los chicos que se reusan (fila por fila con `--no-vector`) |
-| Memoria | Recolector de basura (A) o asignador propio (B) | **Sin objetos por nodo**: el recolector de basura casi no trabaja |
+| Evaluacion | A: lista postfija por bloques de 512 filas en el GP (recursiva fila por fila en `fitness`). B: recursiva por bloques de 64 filas. Siempre todos los nodos de cada hijo | **Lista postfija con operaciones vectoriales de 64 filas** y **cache** en los nodos grandes y en los chicos que se reusan (fila por fila con `--no-vector`) |
+| Memoria | Recolector de basura (A) o memoria del sistema con `make_unique` (B) | **Sin objetos por nodo**: el recolector de basura casi no trabaja |
 
 ### 1. Un grafo en arreglos (`Graph`, `NodeRec`, `Tree`)
 
@@ -253,7 +255,8 @@ MSE identico en las tres profundidades):
 | 9 | 29.8 s | 8.4 s (3.5x) | 2.6 GB |
 | 12 | 66.0 s | 15.0 s (4.4x) | 5.2 GB |
 
-Falta medirlo en Julia.
+En Julia se midio el conjunto de las secciones 9 a 11 (ver "Medido en Julia"); falta
+medir cada una por separado con `--no-vector`, `--no-tape` y `--reuse-min-size=0`.
 
 ### Resultado medido (mismo resultado, menos tiempo)
 
@@ -271,6 +274,23 @@ Contenedor Linux, Julia 1.13.4 `-O3`, un hilo, `data/ejemplo.csv`, mediana de 3 
 En profundidad 12, antes la poblacion inicial tardaba ~6.1 s, de ellos ~2.6 s de
 recoleccion de basura; ahora ~2.1 s y practicamente sin recoleccion.
 
+### Medido en Julia (protocolo del manual)
+
+Equipo de pruebas (Windows, Ryzen 7 170), Julia `-O3`, un hilo, `datos/dataset3a.csv`,
+poblacion 5,000, 100 generaciones, semilla 5. "Antes" = version sin lista postfija, sin
+cache al reusarse y sin operaciones vectoriales (`docs/README.md`, seccion 7.2). "Ahora" =
+dos corridas del 29 de noviembre, con las opciones por defecto.
+
+| Profundidad | Antes | Ahora | Mejor MSE (igual antes y ahora) |
+|---|---|---|---|
+| 7 | 38.7 s | falta medir | 0.10998153 |
+| 9 | 50.3-53.4 s | 2.92-2.95 s | 0.103945666 |
+| 12 | 101.5-112.2 s | 6.50-6.51 s | 0.125202855 |
+
+Las dos corridas de cada profundidad dieron el mismo historial del mejor MSE y la misma
+expresion. En profundidad 12, la poblacion inicial toma unos 2.1 s y cada generacion unos
+0.04 s.
+
 ### Mismo comportamiento que A
 
 C consume el generador aleatorio en el mismo orden que A y elige el punto de corte
@@ -281,15 +301,20 @@ arboles, los mismos hijos y la misma corrida del GP. `tools/cross_check.jl` lo c
 
 1. Instala Julia 1.10 o mas reciente desde julialang.org (en Windows se recomienda
    el instalador `juliaup`). Comprueba con `julia --version`.
-2. Coloca `GP_JL_A` y `GP_JL_C` en la misma carpeta, junto a `GP_CPP20_B`.
+2. Coloca `GP_JL_A_v6` y `GP_JL_C` en la misma carpeta, junto a `GP_CPP20_B`.
 
 ```powershell
-cd GP_JL_C
-julia main.jl --test                                   # pruebas internas
-julia tools\cross_check.jl                             # A <-> C (busca ..\GP_JL_A)
-julia tools\verificar_con_b.jl ..\GP_CPP20_B\out\build\x64-Release\gp_b.exe
-julia main.jl --demo
+cd C:\proyecto
+julia --startup-file=no GP_JL_C\main.jl --test         # pruebas internas
+# A <-> C (sin argumentos busca GP_JL_A_v6 junto a GP_JL_C y usa data\ejemplo.csv)
+julia --startup-file=no GP_JL_C\tools\cross_check.jl C:\proyecto\GP_JL_A_v6 C:\proyecto\datos\dataset3a.csv
+# A, C <-> B (el primer argumento es el ejecutable de B)
+julia --startup-file=no GP_JL_C\tools\verificar_con_b.jl C:\proyecto\GP_CPP20_B\out\build\x64-release\gp_b.exe C:\proyecto\GP_JL_A_v6 C:\proyecto\datos\dataset3a.csv
+julia --startup-file=no GP_JL_C\main.jl --demo
 ```
+
+Las rutas de A y del dataset pueden ser relativas a la carpeta donde estas parado; la de
+A se convierte en absoluta antes de usarla.
 
 ## Uso
 
@@ -395,6 +420,9 @@ compilacion JIT de Julia no se cuente en el tiempo**.
 
 `tools/verificar_con_b.jl` hace que B genere arboles y que B, A y C evaluen los mismos
 arboles en los tres datasets. Compara el MSE bit a bit, la profundidad y el numero de nodos.
+El 29 de noviembre, con la version de B de ese dia, A y C coincidieron en los 3,280
+arboles; B difirio en 11 del dataset de desborde porque su raiz protegida convertia NaN en
+0. Ya se corrigio en B; falta repetir la verificacion con el ejecutable nuevo.
 
 ## Archivos
 
